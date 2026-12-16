@@ -1,13 +1,13 @@
 package cli
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/plazzag/polario-cli/internal/version"
+	"github.com/plazzag/polario-cli/internal/mcpbridge"
 	"github.com/spf13/cobra"
 )
 
@@ -364,45 +364,70 @@ func newMCPCallCmd(app *App) *cobra.Command {
 	return cmd
 }
 
+func envBool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
 func newMCPServeCmd(app *App) *cobra.Command {
-	return &cobra.Command{
+	var (
+		noAutoConnect bool
+		noBrowser     bool
+		callbackAddr  string
+		redirectURI   string
+		loginTimeout  time.Duration
+	)
+
+	cmd := &cobra.Command{
 		Use:   "serve",
-		Short: "Run as an stdio MCP server for LibreChat/Cursor/Claude Desktop",
+		Short: "Run as an stdio MCP server with in-chat environment selection and OAuth 2.1 login",
 		Args:  wrapArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if loginTimeout <= 0 {
+				return NewUsageError(fmt.Errorf("--login-timeout must be greater than 0"))
+			}
+
+			store, err := app.Store()
+			if err != nil {
+				return err
+			}
+
+			bridge := mcpbridge.New(mcpbridge.Options{
+				Store:          store,
+				RequestTimeout: app.effectiveTimeout(),
+				LoginTimeout:   loginTimeout,
+				NoAutoConnect:  noAutoConnect || envBool("POLARIO_MCP_NO_AUTOCONNECT"),
+				NoBrowser:      noBrowser || envBool("POLARIO_NO_BROWSER"),
+				CallbackAddr:   firstNonEmpty(callbackAddr, os.Getenv("POLARIO_OAUTH_CALLBACK_ADDR")),
+				RedirectURI:    firstNonEmpty(redirectURI, os.Getenv("POLARIO_OAUTH_REDIRECT_URI")),
+				Stderr:         app.stderr(),
+			})
+
 			ctx := cmd.Context()
-			client, _, err := app.ConnectMCP(ctx)
-			if err != nil {
-				return err
-			}
-			defer func() {
-				_ = client.Close()
-			}()
+			bridge.TryAutoConnect(ctx, app.ProfileFlag)
 
-			srv := mcp.NewServer(
-				&mcp.Implementation{Name: "polario-cli-bridge", Version: version.Version},
-				&mcp.ServerOptions{Instructions: client.Instructions()},
-			)
-
-			tools, err := client.ListTools(ctx)
-			if err != nil {
-				return err
-			}
-			for _, tool := range tools {
-				t := tool
-				// AddTool uses the raw ToolHandler to avoid schema inference issues
-				srv.AddTool(t, func(callCtx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-					var args map[string]any
-					if req.Params.Arguments != nil {
-						if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
-							return nil, err
-						}
-					}
-					return client.CallTool(callCtx, req.Params.Name, args)
-				})
-			}
-
-			return srv.Run(ctx, &mcp.StdioTransport{})
+			return bridge.Run(ctx, &mcp.StdioTransport{})
 		},
 	}
+
+	cmd.Flags().BoolVar(&noAutoConnect, "no-autoconnect", false, "Do not auto-connect to a saved profile on startup; require defining the Polario environment in chat first (env: POLARIO_MCP_NO_AUTOCONNECT)")
+	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "Do not launch a local browser during in-chat OAuth2 login; only return the authorization URL (env: POLARIO_NO_BROWSER)")
+	cmd.Flags().StringVar(&callbackAddr, "callback-addr", "", "Bind address for the OAuth2 callback listener, default 127.0.0.1:0 (env: POLARIO_OAUTH_CALLBACK_ADDR)")
+	cmd.Flags().StringVar(&redirectURI, "redirect-uri", "", "Override OAuth2 redirect URI registered via DCR, e.g. for Docker port forwarding (env: POLARIO_OAUTH_REDIRECT_URI)")
+	cmd.Flags().DurationVar(&loginTimeout, "login-timeout", defaultLoginTimeout, "Timeout duration for an in-chat OAuth2 login flow")
+
+	return cmd
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }

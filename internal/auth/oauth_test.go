@@ -592,3 +592,60 @@ func TestPKCE(t *testing.T) {
 		t.Errorf("codeChallengeS256() = %q, want %q", got, rfcChallenge)
 	}
 }
+
+func TestStartLoginAndCompleteWithCallbackURL(t *testing.T) {
+	t.Parallel()
+	mock := newMockOAuthServer(t)
+
+	session, err := StartLogin(context.Background(), mock.server.Client(), mock.server.URL, LoginOptions{
+		NoBrowser: true,
+		Timeout:   10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("StartLogin() error = %v", err)
+	}
+	defer session.Close()
+
+	u, err := url.Parse(session.AuthorizationURL)
+	if err != nil {
+		t.Fatalf("parse AuthorizationURL: %v", err)
+	}
+	q := u.Query()
+	mock.setExpectedChallenge(q.Get("code_challenge"))
+
+	// Reject state mismatch on pasted callback URL.
+	badCB, _ := url.Parse(session.RedirectURI)
+	badQ := badCB.Query()
+	badQ.Set("code", mock.expectedCode)
+	badQ.Set("state", "wrong-state")
+	badQ.Set("iss", mock.issuer())
+	badCB.RawQuery = badQ.Encode()
+	if _, err := session.CompleteWithCallback(context.Background(), badCB.String()); err == nil || !strings.Contains(err.Error(), "state") {
+		t.Fatalf("expected state mismatch error, got %v", err)
+	}
+
+	// Complete cleanly with valid pasted callback URL (Docker/remote fallback).
+	goodCB, _ := url.Parse(session.RedirectURI)
+	goodQ := goodCB.Query()
+	goodQ.Set("code", mock.expectedCode)
+	goodQ.Set("state", q.Get("state"))
+	goodQ.Set("iss", mock.issuer())
+	goodCB.RawQuery = goodQ.Encode()
+
+	tok, err := session.CompleteWithCallback(context.Background(), goodCB.String())
+	if err != nil {
+		t.Fatalf("CompleteWithCallback() error = %v", err)
+	}
+	if tok.AccessToken != "access-token-initial" {
+		t.Errorf("AccessToken = %q, want %q", tok.AccessToken, "access-token-initial")
+	}
+
+	// Subsequent Wait returns cached token without re-exchanging.
+	tok2, err := session.Wait(context.Background())
+	if err != nil {
+		t.Fatalf("Wait() after CompleteWithCallback error = %v", err)
+	}
+	if tok2.AccessToken != tok.AccessToken {
+		t.Errorf("cached AccessToken = %q, want %q", tok2.AccessToken, tok.AccessToken)
+	}
+}

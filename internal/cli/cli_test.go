@@ -86,6 +86,11 @@ func TestMCPServeCommandRegistered(t *testing.T) {
 	if cmd == nil || cmd.Name() != "serve" {
 		t.Fatalf("found command = %v, want serve", cmd)
 	}
+	for _, flagName := range []string{"no-autoconnect", "no-browser", "callback-addr", "redirect-uri", "login-timeout"} {
+		if cmd.Flags().Lookup(flagName) == nil {
+			t.Errorf("mcp serve missing expected flag --%s", flagName)
+		}
+	}
 }
 
 func TestUsageValidationErrors(t *testing.T) {
