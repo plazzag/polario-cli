@@ -1,0 +1,193 @@
+// Package mcpclient provides an auto-refreshing OAuth 2.1 transport and stateless
+// Streamable HTTP MCP client for Polario instances.
+package mcpclient
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/plazzag/polario-cli/internal/auth"
+	"github.com/plazzag/polario-cli/internal/config"
+)
+
+const (
+	defaultHTTPTimeout = 30 * time.Second
+	refreshSkewSeconds = 60
+)
+
+// TokenManager manages OAuth 2.1 access tokens and serializes rotating refresh
+// token exchanges so a refresh token is never replayed concurrently.
+type TokenManager struct {
+	mu         sync.Mutex
+	store      *config.Store
+	profile    config.Profile
+	httpClient *http.Client
+	now        func() time.Time
+}
+
+// NewTokenManager constructs a TokenManager for the given profile and config store.
+func NewTokenManager(store *config.Store, profile config.Profile, httpClient *http.Client) *TokenManager {
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
+	}
+
+	return &TokenManager{
+		store:      store,
+		profile:    profile,
+		httpClient: httpClient,
+		now:        time.Now,
+	}
+}
+
+// AccessToken returns a valid access token, proactively refreshing when within
+// 60 seconds of expiry or when forceRefresh is true. Rotated tokens are persisted
+// to the config store before the mutex is released.
+func (tm *TokenManager) AccessToken(ctx context.Context, forceRefresh bool) (string, error) {
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+
+	nowFn := tm.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+
+	if !forceRefresh && tm.profile.AccessToken != "" && nowFn().Unix() < tm.profile.ExpiresAt-refreshSkewSeconds {
+		return tm.profile.AccessToken, nil
+	}
+
+	if strings.TrimSpace(tm.profile.RefreshToken) == "" {
+		return "", auth.ErrAuthExpired
+	}
+
+	tok, err := auth.Refresh(
+		ctx,
+		tm.httpClient,
+		tm.profile.TokenEndpoint,
+		tm.profile.ClientID,
+		tm.profile.Resource,
+		tm.profile.RefreshToken,
+	)
+	if err != nil {
+		return "", err
+	}
+
+	updated := tm.profile
+	updated.AccessToken = tok.AccessToken
+	updated.ExpiresAt = tok.ExpiresAt
+	if tok.Scope != "" {
+		updated.Scope = tok.Scope
+	}
+	if tok.RefreshToken != "" {
+		updated.RefreshToken = tok.RefreshToken
+	}
+
+	tm.profile = updated
+
+	if tm.store != nil {
+		if err := tm.store.UpsertProfile(tm.profile, false); err != nil {
+			return "", fmt.Errorf("persist refreshed tokens: %w", err)
+		}
+	}
+
+	return tm.profile.AccessToken, nil
+}
+
+// Profile returns a thread-safe snapshot copy of the managed profile.
+func (tm *TokenManager) Profile() config.Profile {
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	return tm.profile
+}
+
+type bearerRoundTripper struct {
+	base   http.RoundTripper
+	tokens *TokenManager
+}
+
+func newBearerRoundTripper(base http.RoundTripper, tokens *TokenManager) *bearerRoundTripper {
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return &bearerRoundTripper{
+		base:   base,
+		tokens: tokens,
+	}
+}
+
+func (rt *bearerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if rt.tokens == nil {
+		return nil, errors.New("mcpclient: token manager is required")
+	}
+
+	base := rt.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+
+	var (
+		bodyBytes []byte
+		hasBody   bool
+	)
+	if req.Body != nil {
+		var err error
+		bodyBytes, err = io.ReadAll(req.Body)
+		_ = req.Body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("buffer request body: %w", err)
+		}
+		hasBody = true
+	}
+
+	cloneWithToken := func(token string) *http.Request {
+		clone := req.Clone(req.Context())
+		if hasBody {
+			clone.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+			clone.ContentLength = int64(len(bodyBytes))
+			clone.GetBody = func() (io.ReadCloser, error) {
+				return io.NopCloser(bytes.NewReader(bodyBytes)), nil
+			}
+		}
+		clone.Header.Set("Authorization", "Bearer "+token)
+		return clone
+	}
+
+	token, err := rt.tokens.AccessToken(req.Context(), false)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := base.RoundTrip(cloneWithToken(token))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusUnauthorized {
+		return resp, nil
+	}
+
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+
+	newToken, err := rt.tokens.AccessToken(req.Context(), true)
+	if err != nil {
+		return nil, err
+	}
+
+	retryResp, err := base.RoundTrip(cloneWithToken(newToken))
+	if err != nil {
+		return nil, err
+	}
+	if retryResp.StatusCode == http.StatusUnauthorized {
+		_, _ = io.Copy(io.Discard, retryResp.Body)
+		_ = retryResp.Body.Close()
+		return nil, fmt.Errorf("mcp request unauthorized after token refresh: %w", auth.ErrAuthExpired)
+	}
+
+	return retryResp, nil
+}
