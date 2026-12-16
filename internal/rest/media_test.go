@@ -66,7 +66,9 @@ func TestClient_UploadMedia(t *testing.T) {
 		gotFileBytes   []byte
 		gotFolderID    string
 		gotProjectID   string
-		gotName        string
+		gotTitle       string
+		gotAltText     string
+		gotDescription string
 	)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -100,7 +102,9 @@ func TestClient_UploadMedia(t *testing.T) {
 
 		gotFolderID = r.FormValue("folderId")
 		gotProjectID = r.FormValue("projectId")
-		gotName = r.FormValue("name")
+		gotTitle = r.FormValue("title")
+		gotAltText = r.FormValue("altText")
+		gotDescription = r.FormValue("description")
 
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Polario-Upload", "ok")
@@ -113,10 +117,12 @@ func TestClient_UploadMedia(t *testing.T) {
 	client := NewClient(tm, srv.Client())
 
 	resp, err := client.UploadMedia(context.Background(), MediaUploadOptions{
-		FilePath:  filePath,
-		FolderID:  "folder-7",
-		ProjectID: "proj-9",
-		Name:      "Event Banner",
+		FilePath:    filePath,
+		FolderID:    "folder-7",
+		ProjectID:   "proj-9",
+		Title:       "Event Banner",
+		AltText:     "Summit header banner",
+		Description: "Hero image for summit",
 	})
 	if err != nil {
 		t.Fatalf("UploadMedia: %v", err)
@@ -149,8 +155,14 @@ func TestClient_UploadMedia(t *testing.T) {
 	if gotProjectID != "proj-9" {
 		t.Errorf("projectId = %q, want %q", gotProjectID, "proj-9")
 	}
-	if gotName != "Event Banner" {
-		t.Errorf("name = %q, want %q", gotName, "Event Banner")
+	if gotTitle != "Event Banner" {
+		t.Errorf("title = %q, want %q", gotTitle, "Event Banner")
+	}
+	if gotAltText != "Summit header banner" {
+		t.Errorf("altText = %q, want %q", gotAltText, "Summit header banner")
+	}
+	if gotDescription != "Hero image for summit" {
+		t.Errorf("description = %q, want %q", gotDescription, "Hero image for summit")
 	}
 
 	if resp.StatusCode != http.StatusCreated {
@@ -164,17 +176,15 @@ func TestClient_UploadMedia(t *testing.T) {
 	}
 }
 
-func TestClient_UploadMedia_ValidationAndOptionalFields(t *testing.T) {
-	var seenKeys []string
+func TestClient_UploadMedia_ValidationAndDefaultFields(t *testing.T) {
+	var gotFields map[string][]string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseMultipartForm(1 << 20); err != nil {
 			t.Errorf("ParseMultipartForm: %v", err)
 			http.Error(w, "bad multipart", http.StatusBadRequest)
 			return
 		}
-		for k := range r.MultipartForm.Value {
-			seenKeys = append(seenKeys, k)
-		}
+		gotFields = r.MultipartForm.Value
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
@@ -196,8 +206,31 @@ func TestClient_UploadMedia_ValidationAndOptionalFields(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("resp.StatusCode = %d, want %d", resp.StatusCode, http.StatusOK)
 	}
-	if len(seenKeys) != 0 {
-		t.Errorf("unexpected optional form fields sent: %v", seenKeys)
+
+	wantDefaults := map[string]string{
+		"title":       "minimal.txt",
+		"altText":     "",
+		"description": "",
+		"folderId":    "null",
+		"projectId":   "null",
+	}
+	for k, want := range wantDefaults {
+		vals, ok := gotFields[k]
+		if !ok || len(vals) != 1 || vals[0] != want {
+			t.Errorf("field %q = %v (present=%v), want [%q]", k, vals, ok, want)
+		}
+	}
+
+	// Deprecated Name field still acts as Title fallback when Title is empty.
+	_, err = client.UploadMedia(context.Background(), MediaUploadOptions{
+		FilePath: filePath,
+		Name:     "Legacy Title",
+	})
+	if err != nil {
+		t.Fatalf("UploadMedia legacy Name: %v", err)
+	}
+	if vals := gotFields["title"]; len(vals) != 1 || vals[0] != "Legacy Title" {
+		t.Errorf("legacy Name fallback title = %v, want [\"Legacy Title\"]", vals)
 	}
 }
 

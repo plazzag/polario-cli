@@ -41,9 +41,12 @@ func newMediaCmd(app *App) *cobra.Command {
 
 func newMediaUploadCmd(app *App) *cobra.Command {
 	var (
-		folderID  string
-		projectID string
-		name      string
+		folderID    string
+		projectID   string
+		title       string
+		name        string
+		altText     string
+		description string
 	)
 
 	cmd := &cobra.Command{
@@ -51,6 +54,14 @@ func newMediaUploadCmd(app *App) *cobra.Command {
 		Short: "Upload one or more local files to the Polario media library",
 		Args:  wrapArgs(cobra.MinimumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("title") && cmd.Flags().Changed("name") {
+				return NewUsageError(errors.New("--title and --name cannot be used together"))
+			}
+			effectiveTitle := title
+			if !cmd.Flags().Changed("title") && cmd.Flags().Changed("name") {
+				effectiveTitle = name
+			}
+
 			restClient, _, err := app.NewRESTClient(cmd.Context())
 			if err != nil {
 				return err
@@ -62,10 +73,12 @@ func newMediaUploadCmd(app *App) *cobra.Command {
 			for _, filePath := range args {
 				callCtx, cancel := app.withTimeout(cmd.Context())
 				resp, err := restClient.UploadMedia(callCtx, rest.MediaUploadOptions{
-					FilePath:  filePath,
-					FolderID:  folderID,
-					ProjectID: projectID,
-					Name:      name,
+					FilePath:    filePath,
+					FolderID:    folderID,
+					ProjectID:   projectID,
+					Title:       effectiveTitle,
+					AltText:     altText,
+					Description: description,
 				})
 				cancel()
 
@@ -126,9 +139,12 @@ func newMediaUploadCmd(app *App) *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&folderID, "folder", "", "Target media folder ID")
-	cmd.Flags().StringVar(&projectID, "project", "", "Target project ID")
-	cmd.Flags().StringVar(&name, "name", "", "Display title for the uploaded media")
+	cmd.Flags().StringVar(&folderID, "folder", "", "Target media folder ID (defaults to \"null\" when omitted)")
+	cmd.Flags().StringVar(&projectID, "project", "", "Target project ID (defaults to \"null\" when omitted)")
+	cmd.Flags().StringVar(&title, "title", "", "Display title for the uploaded media (defaults to file basename)")
+	cmd.Flags().StringVar(&name, "name", "", "Alias for --title")
+	cmd.Flags().StringVar(&altText, "alt-text", "", "Alternative text for the uploaded media")
+	cmd.Flags().StringVar(&description, "description", "", "Description for the uploaded media")
 	return cmd
 }
 

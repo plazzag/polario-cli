@@ -31,7 +31,7 @@ func newKeywordsCmd(app *App) *cobra.Command {
 			if strings.TrimSpace(searchQuery) == "" {
 				return NewUsageError(errors.New("--query is required"))
 			}
-			return callSearchObject(cmd.Context(), app, "Keyword", searchQuery, "", 0)
+			return callSearchObject(cmd.Context(), app, "Keyword", searchQuery, "")
 		},
 	}
 	searchCmd.Flags().StringVar(&searchQuery, "query", "", "Search text query")

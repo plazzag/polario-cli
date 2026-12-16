@@ -1,6 +1,9 @@
 package cli
 
 import (
+	"errors"
+	"strings"
+
 	"github.com/plazzag/polario-cli/internal/bulk"
 	"github.com/spf13/cobra"
 )
@@ -147,16 +150,17 @@ func newCalendarsEntriesCmd(app *App) *cobra.Command {
 		Short: "List entries for a calendar",
 		Args:  wrapArgs(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(listProjectID) == "" {
+				return NewUsageError(errors.New("--project is required"))
+			}
 			payload := map[string]any{
 				"calendarId": args[0],
-			}
-			if listProjectID != "" {
-				payload["projectId"] = listProjectID
+				"projectId":  strings.TrimSpace(listProjectID),
 			}
 			return app.CallMCPTool(cmd.Context(), "get_calendar_entries", payload, false, false)
 		},
 	}
-	listCmd.Flags().StringVar(&listProjectID, "project", "", "Project ID containing the calendar")
+	listCmd.Flags().StringVar(&listProjectID, "project", "", "Project ID containing the calendar (required)")
 
 	var (
 		createFile     string

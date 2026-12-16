@@ -39,10 +39,7 @@ func newAccountsListCmd(app *App) *cobra.Command {
 }
 
 func newAccountsSearchCmd(app *App) *cobra.Command {
-	var (
-		query string
-		limit int
-	)
+	var query string
 
 	cmd := &cobra.Command{
 		Use:   "search",
@@ -52,12 +49,11 @@ func newAccountsSearchCmd(app *App) *cobra.Command {
 			if strings.TrimSpace(query) == "" {
 				return NewUsageError(errors.New("--query is required"))
 			}
-			return callSearchObject(cmd.Context(), app, "Account", query, "", limit)
+			return callSearchObject(cmd.Context(), app, "Account", query, "")
 		},
 	}
 
 	cmd.Flags().StringVar(&query, "query", "", "Search text query")
-	cmd.Flags().IntVar(&limit, "limit", 0, "Maximum number of results")
 	return cmd
 }
 
@@ -85,13 +81,16 @@ func newAccountsConfigCmd(app *App) *cobra.Command {
 
 func newAccountsCreateCmd(app *App) *cobra.Command {
 	var (
-		email     string
-		firstName string
-		lastName  string
-		dataFlag  string
-		fileFlag  string
-		csvFlag   string
-		failFast  bool
+		email       string
+		firstName   string
+		lastName    string
+		firstNameV1 string
+		lastNameV1  string
+		sendMail    bool
+		dataFlag    string
+		fileFlag    string
+		csvFlag     string
+		failFast    bool
 	)
 
 	cmd := &cobra.Command{
@@ -117,15 +116,44 @@ func newAccountsCreateCmd(app *App) *cobra.Command {
 				return NewUsageError(errors.New("--data, --file, and --csv are mutually exclusive"))
 			}
 
+			if cmd.Flags().Changed("first-name") && cmd.Flags().Changed("firstname") {
+				return NewUsageError(errors.New("--first-name and --firstname cannot be used together"))
+			}
+			if cmd.Flags().Changed("last-name") && cmd.Flags().Changed("lastname") {
+				return NewUsageError(errors.New("--last-name and --lastname cannot be used together"))
+			}
+
 			applyAccountFlags := func(dst map[string]any) {
 				if cmd.Flags().Changed("email") {
 					dst["email"] = email
 				}
-				if cmd.Flags().Changed("firstname") {
+				if cmd.Flags().Changed("first-name") {
 					dst["firstName"] = firstName
+				} else if cmd.Flags().Changed("firstname") {
+					dst["firstName"] = firstNameV1
 				}
-				if cmd.Flags().Changed("lastname") {
+				if cmd.Flags().Changed("last-name") {
 					dst["lastName"] = lastName
+				} else if cmd.Flags().Changed("lastname") {
+					dst["lastName"] = lastNameV1
+				}
+				if cmd.Flags().Changed("send-mail") {
+					dst["sendMail"] = sendMail
+				} else if _, exists := dst["sendMail"]; !exists {
+					dst["sendMail"] = sendMail
+				}
+			}
+
+			applyBulkSendMailDefault := func(items []map[string]any) {
+				for _, item := range items {
+					if item == nil {
+						continue
+					}
+					if cmd.Flags().Changed("send-mail") {
+						item["sendMail"] = sendMail
+					} else if _, exists := item["sendMail"]; !exists {
+						item["sendMail"] = sendMail
+					}
 				}
 			}
 
@@ -134,6 +162,7 @@ func newAccountsCreateCmd(app *App) *cobra.Command {
 				if err != nil {
 					return NewUsageError(err)
 				}
+				applyBulkSendMailDefault(items)
 				return runBulkMCPChunks(
 					cmd.Context(),
 					app,
@@ -157,6 +186,7 @@ func newAccountsCreateCmd(app *App) *cobra.Command {
 					applyAccountFlags(items[0])
 					return app.CallMCPTool(cmd.Context(), "create_account", items[0], false, false)
 				}
+				applyBulkSendMailDefault(items)
 				return runBulkMCPChunks(
 					cmd.Context(),
 					app,
@@ -181,8 +211,13 @@ func newAccountsCreateCmd(app *App) *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&email, "email", "", "Account email address")
-	cmd.Flags().StringVar(&firstName, "firstname", "", "Account first name")
-	cmd.Flags().StringVar(&lastName, "lastname", "", "Account last name")
+	cmd.Flags().StringVar(&firstName, "first-name", "", "Account first name")
+	cmd.Flags().StringVar(&lastName, "last-name", "", "Account last name")
+	cmd.Flags().StringVar(&firstNameV1, "firstname", "", "Alias for --first-name")
+	cmd.Flags().StringVar(&lastNameV1, "lastname", "", "Alias for --last-name")
+	_ = cmd.Flags().MarkHidden("firstname")
+	_ = cmd.Flags().MarkHidden("lastname")
+	cmd.Flags().BoolVar(&sendMail, "send-mail", false, "Send welcome email to newly created account(s)")
 	cmd.Flags().StringVar(&dataFlag, "data", "", "JSON object payload")
 	cmd.Flags().StringVar(&fileFlag, "file", "", "Path to JSON/JSONL file (use - for stdin)")
 	cmd.Flags().StringVar(&csvFlag, "csv", "", "Path to CSV file for bulk account creation (use - for stdin)")
@@ -232,14 +267,19 @@ func newGroupsCmd(app *App) *cobra.Command {
 		Short: "Manage Polario groups",
 	}
 
+	var listProjectID string
 	listCmd := &cobra.Command{
 		Use:   "list",
-		Short: "List all groups",
+		Short: "List all groups in a project",
 		Args:  wrapArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return callListObjects(cmd.Context(), app, "Group", "")
+			if strings.TrimSpace(listProjectID) == "" {
+				return NewUsageError(errors.New("--project is required"))
+			}
+			return callListObjects(cmd.Context(), app, "Group", listProjectID)
 		},
 	}
+	listCmd.Flags().StringVar(&listProjectID, "project", "", "Project ID containing the groups (required)")
 
 	getCmd := &cobra.Command{
 		Use:   "get <id>",
@@ -251,9 +291,10 @@ func newGroupsCmd(app *App) *cobra.Command {
 	}
 
 	var (
-		groupName  string
-		createData string
-		createFile string
+		groupProjectID string
+		groupName      string
+		createData     string
+		createFile     string
 	)
 	createCmd := &cobra.Command{
 		Use:   "create",
@@ -264,12 +305,21 @@ func newGroupsCmd(app *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if cmd.Flags().Changed("project") {
+				payload["projectId"] = groupProjectID
+			}
 			if cmd.Flags().Changed("name") {
 				payload["title"] = groupName
+			}
+			if _, hasAccounts := payload["accounts"]; !hasAccounts {
+				if _, hasEmails := payload["accountEmails"]; !hasEmails {
+					payload["accounts"] = []string{}
+				}
 			}
 			return app.CallMCPTool(cmd.Context(), "create_group", payload, false, false)
 		},
 	}
+	createCmd.Flags().StringVar(&groupProjectID, "project", "", "Project ID")
 	createCmd.Flags().StringVar(&groupName, "name", "", "Group display name (title)")
 	createCmd.Flags().StringVar(&createData, "data", "", "JSON object payload")
 	createCmd.Flags().StringVar(&createFile, "file", "", "Path to JSON object file (use - for stdin)")

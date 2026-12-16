@@ -50,7 +50,6 @@ func newObjectsSearchCmd(app *App) *cobra.Command {
 	var (
 		query     string
 		projectID string
-		limit     int
 	)
 
 	cmd := &cobra.Command{
@@ -61,13 +60,12 @@ func newObjectsSearchCmd(app *App) *cobra.Command {
 			if strings.TrimSpace(query) == "" {
 				return NewUsageError(errors.New("--query is required"))
 			}
-			return callSearchObject(cmd.Context(), app, args[0], query, projectID, limit)
+			return callSearchObject(cmd.Context(), app, args[0], query, projectID)
 		},
 	}
 
 	cmd.Flags().StringVar(&query, "query", "", "Search text query")
 	cmd.Flags().StringVar(&projectID, "project", "", "Filter search by project ID")
-	cmd.Flags().IntVar(&limit, "limit", 0, "Maximum number of results")
 	return cmd
 }
 
@@ -211,7 +209,7 @@ func callDeleteObject(ctx context.Context, app *App, objectType string, id strin
 	return app.CallMCPTool(ctx, "delete_object", payload, false, false)
 }
 
-func callSearchObject(ctx context.Context, app *App, objectType string, query string, projectID string, limit int) error {
+func callSearchObject(ctx context.Context, app *App, objectType string, query string, projectID string) error {
 	filter := map[string]any{
 		"objectTypes":  []string{objectType},
 		"searchString": query,
@@ -221,9 +219,6 @@ func callSearchObject(ctx context.Context, app *App, objectType string, query st
 	}
 	payload := map[string]any{
 		"filter": filter,
-	}
-	if limit > 0 {
-		payload["limit"] = limit
 	}
 	return app.CallMCPTool(ctx, "search_object", payload, false, false)
 }

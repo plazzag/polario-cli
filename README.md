@@ -129,17 +129,17 @@ Precedence: `--profile` flag > `POLARIO_PROFILE` env var > active profile in `co
 
 | Command | Operations |
 |---------|------------|
-| `polario projects` | `list`, `get <id>`, `create [--title --timezone --start --end --published]`, `update <id>`, `delete <id>` |
-| `polario config` | `get`, `update --data\|--file` |
+| `polario projects` | `list`, `get <id>`, `create [--title --timezone --description --published]`, `update <id> [--title --timezone --description --image --published]`, `delete <id>` |
+| `polario config` | `get [--sections <s1,s2,...>]`, `update --data\|--file` |
 | `polario schemes` | `list`, `get <id>`, `create`, `update <id>`, `delete <id>` |
-| `polario accounts` | `list`, `search --query <q>`, `get <id>`, `config`, `create [--email --first-name --last-name \| --file \| --csv]`, `update <id>`, `delete <id>` |
-| `polario groups` | `list`, `get <id>`, `create`, `update <id>`, `delete <id>` |
-| `polario calendars` | `list [--project <id>]`, `get <id>`, `config <id>`, `create`, `update <id>`, `delete <id>`, `entries list\|create\|update <cal-id>`, `book` |
+| `polario accounts` | `list`, `search --query <q>`, `get <id>`, `config`, `create [--email --first-name --last-name --send-mail \| --file \| --csv]`, `update <id>`, `delete <id>` |
+| `polario groups` | `list --project <id>`, `get <id>`, `create [--project <id> --name <title>]`, `update <id>`, `delete <id>` |
+| `polario calendars` | `list [--project <id>]`, `get <id>`, `config <id>`, `create`, `update <id>`, `delete <id>`, `entries list <cal-id> --project <id>\|create\|update <cal-id>`, `book` |
 | `polario directories` | `list [--project <id>]`, `get <id>`, `config <id>`, `create`, `update <id>`, `delete <id>`, `entries list\|create\|update <dir-id>` |
 | `polario keywords` | `list`, `search --query <q>`, `create`, `update <id>`, `delete <id>`, `category update <id>` |
 | `polario locations` | `list`, `get <id>`, `create`, `update <id>`, `delete <id>` |
 | `polario objects` | `list <type> [--project <id>]`, `search <type> --query <q>`, `get <type> <id>`, `delete <type> <id> [--stdin]`, `cursor <id-or-endpoint> --page <n>` |
-| `polario media` | `upload <file>... [--folder <id>] [--project <id>] [--name <title>]`, `list [--project <id>]`, `get <id>`, `delete <id>` |
+| `polario media` | `upload <file>... [--folder <id>] [--project <id>] [--title <title>] [--alt-text <text>] [--description <text>]`, `list [--project <id>]`, `get <id>`, `delete <id>` |
 
 ### Common Examples
 
@@ -148,8 +148,7 @@ Precedence: `--profile` flag > `POLARIO_PROFILE` env var > active profile in `co
 polario projects create \
   --title "Annual Summit 2026" \
   --timezone "Europe/Berlin" \
-  --start "2026-06-10T08:00:00Z" \
-  --end "2026-06-12T18:00:00Z" \
+  --description "Annual company summit" \
   --json
 
 # Upload one or more local files to the media library

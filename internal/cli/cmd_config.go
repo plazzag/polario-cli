@@ -1,6 +1,61 @@
 package cli
 
-import "github.com/spf13/cobra"
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/spf13/cobra"
+)
+
+var validConfigSections = []string{
+	"account",
+	"customCss",
+	"design",
+	"features",
+	"legal",
+	"media",
+	"notification",
+	"security",
+}
+
+func resolveConfigSections(requested []string) ([]string, error) {
+	if len(requested) == 0 {
+		out := make([]string, len(validConfigSections))
+		copy(out, validConfigSections)
+		return out, nil
+	}
+
+	seen := make(map[string]struct{}, len(requested))
+	resolved := make([]string, 0, len(requested))
+	for _, raw := range requested {
+		section := strings.TrimSpace(raw)
+		if section == "" {
+			continue
+		}
+		if !slices.Contains(validConfigSections, section) {
+			return nil, NewUsageError(fmt.Errorf(
+				"invalid configuration section %q (allowed: %s)",
+				section,
+				strings.Join(validConfigSections, ", "),
+			))
+		}
+		if _, dup := seen[section]; dup {
+			continue
+		}
+		seen[section] = struct{}{}
+		resolved = append(resolved, section)
+	}
+
+	if len(resolved) == 0 {
+		return nil, NewUsageError(fmt.Errorf(
+			"--sections must include at least one section (allowed: %s)",
+			strings.Join(validConfigSections, ", "),
+		))
+	}
+
+	return resolved, nil
+}
 
 func newConfigCmd(app *App) *cobra.Command {
 	configCmd := &cobra.Command{
@@ -8,14 +63,27 @@ func newConfigCmd(app *App) *cobra.Command {
 		Short: "Inspect and update global Polario instance configuration",
 	}
 
+	var sections []string
 	getCmd := &cobra.Command{
 		Use:   "get",
-		Short: "Get global Polario configuration",
+		Short: "Get global Polario configuration sections",
 		Args:  wrapArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return app.CallMCPTool(cmd.Context(), "get_configuration", map[string]any{}, false, false)
+			resolved, err := resolveConfigSections(sections)
+			if err != nil {
+				return err
+			}
+			return app.CallMCPTool(cmd.Context(), "get_configuration", map[string]any{
+				"sections": resolved,
+			}, false, false)
 		},
 	}
+	getCmd.Flags().StringSliceVar(
+		&sections,
+		"sections",
+		nil,
+		"Configuration sections to fetch (comma-separated or repeatable; default: all sections)",
+	)
 
 	var (
 		dataFlag string

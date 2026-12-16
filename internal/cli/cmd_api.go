@@ -2,11 +2,13 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/plazzag/polario-cli/internal/rest"
 	"github.com/spf13/cobra"
 )
@@ -79,15 +81,7 @@ func newAPICmd(app *App) *cobra.Command {
 				return err
 			}
 
-			reqData := map[string]any{
-				"method": method,
-				"route":  route,
-			}
-			if len(body) > 0 {
-				reqData["body"] = body
-			}
-
-			return app.CallMCPTool(cmd.Context(), "call_polario_api", reqData, false, false)
+			return callPolarioAPI(cmd.Context(), app, method, route, body)
 		},
 	}
 
@@ -96,6 +90,59 @@ func newAPICmd(app *App) *cobra.Command {
 	cmd.Flags().StringArrayVar(&multipartFlags, "multipart", nil, "Multipart form field (key=value or key=@filepath, repeatable)")
 
 	return cmd
+}
+
+func callPolarioAPI(ctx context.Context, app *App, method, route string, body map[string]any) error {
+	callCtx, cancel := app.withTimeout(ctx)
+	defer cancel()
+
+	client, _, err := app.ConnectMCP(callCtx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = client.Close() }()
+
+	reqData := map[string]any{
+		"method": method,
+		"route":  route,
+	}
+	if len(body) > 0 {
+		reqData["body"] = body
+	}
+
+	res, err := client.CallTool(callCtx, "call_polario_api", map[string]any{"data": reqData})
+	if err != nil {
+		return err
+	}
+
+	if err := app.PrintToolResult(res, false); err != nil {
+		return err
+	}
+
+	if statusCode, ok := extractAPIStatusCode(res); ok && statusCode >= 400 {
+		return NewDomainError(fmt.Errorf("API %s %s failed with HTTP %d", method, route, statusCode))
+	}
+
+	return nil
+}
+
+func extractAPIStatusCode(res *mcp.CallToolResult) (int, bool) {
+	parsed, ok := parseToolResultJSON(res)
+	if !ok {
+		return 0, false
+	}
+	obj, ok := parsed.(map[string]any)
+	if !ok {
+		return 0, false
+	}
+	switch v := obj["statusCode"].(type) {
+	case float64:
+		return int(v), true
+	case int:
+		return v, true
+	default:
+		return 0, false
+	}
 }
 
 func parseMultipartFields(entries []string) ([]rest.MultipartField, error) {
@@ -158,7 +205,7 @@ func newSwaggerCmd(app *App) *cobra.Command {
 			}
 
 			if filter == "" {
-				return app.CallMCPTool(cmd.Context(), "get_polario_api_swagger", map[string]any{}, false, false)
+				return app.CallMCPTool(cmd.Context(), "get_polario_api_swagger", map[string]any{}, true, false)
 			}
 
 			callCtx, cancel := app.withTimeout(cmd.Context())
@@ -170,7 +217,7 @@ func newSwaggerCmd(app *App) *cobra.Command {
 			}
 			defer func() { _ = client.Close() }()
 
-			res, err := client.CallTool(callCtx, "get_polario_api_swagger", map[string]any{"data": map[string]any{}})
+			res, err := client.CallTool(callCtx, "get_polario_api_swagger", map[string]any{})
 			if err != nil {
 				return err
 			}

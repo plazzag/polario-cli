@@ -40,6 +40,7 @@ func newMCPCmd(app *App) *cobra.Command {
 		newMCPPromptsCmd(app),
 		newMCPToolsCmd(app),
 		newMCPCallCmd(app),
+		newMCPServeCmd(app),
 	)
 
 	return mcpCmd
