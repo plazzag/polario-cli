@@ -1,0 +1,14 @@
+internal/cli/cmd_mcp.go
+  h_4a3ea86dc0e376 4-5,10,365-407
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "43d1ea85e51fcaebfb69f12b85de29c3ee05e2e2",
+  "prompts": {},
+  "humans": {
+    "h_4a3ea86dc0e376": {
+      "author": "Marko Möller <m.moeller@plazz.ag>"
+    }
+  }
+}
