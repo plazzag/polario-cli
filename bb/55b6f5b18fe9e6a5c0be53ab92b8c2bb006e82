@@ -1,0 +1,36 @@
+README.md
+  h_4a3ea86dc0e376 132-133,135-137,142,151
+internal/cli/cmd_accounts.go
+  h_4a3ea86dc0e376 42,52,84-93,119-125,130,132-133,135,137-156,165,189,214-220,270,273,276-279,282,294-297,308-310,314-318,322
+internal/cli/cmd_api.go
+  h_4a3ea86dc0e376 5,11,84,95-147,208,220
+internal/cli/cmd_calendars.go
+  h_4a3ea86dc0e376 4-6,153-155,158,163
+internal/cli/cmd_config.go
+  h_4a3ea86dc0e376 3-58,66,69,72-78,81-86
+internal/cli/cmd_mcp.go
+  h_4a3ea86dc0e376 43
+internal/cli/cmd_media.go
+  h_4a3ea86dc0e376 44-49,57-64,76-81,142-147
+internal/cli/cmd_objects.go
+  h_4a3ea86dc0e376 63,212
+internal/cli/cmd_projects.go
+  h_4a3ea86dc0e376 3-11,54-59,77-78,94,103-109,128-138,147-154,161-162,169-202,206,209-214
+internal/cli/cmd_taxonomy.go
+  h_4a3ea86dc0e376 34
+internal/rest/media.go
+  h_4a3ea86dc0e376 7,11-14,18-25,28-30,36-46,48-51,53-60
+internal/rest/media_test.go
+  h_4a3ea86dc0e376 69-71,105-107,120-125,158-165,179-180,187,209-233
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bb55b6f5b18fe9e6a5c0be53ab92b8c2bb006e82",
+  "prompts": {},
+  "humans": {
+    "h_4a3ea86dc0e376": {
+      "author": "Marko Möller <m.moeller@plazz.ag>"
+    }
+  }
+}
