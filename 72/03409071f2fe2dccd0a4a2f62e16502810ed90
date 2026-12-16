@@ -1,0 +1,14 @@
+internal/cli/cli_test.go
+  h_4a3ea86dc0e376 1-319
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7203409071f2fe2dccd0a4a2f62e16502810ed90",
+  "prompts": {},
+  "humans": {
+    "h_4a3ea86dc0e376": {
+      "author": "Marko Möller <m.moeller@plazz.ag>"
+    }
+  }
+}
