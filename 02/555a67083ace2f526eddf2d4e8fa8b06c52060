@@ -1,0 +1,98 @@
+.github/workflows/ci.yml
+  h_4a3ea86dc0e376 1-44
+.github/workflows/release.yml
+  h_4a3ea86dc0e376 1-87
+.gitignore
+  h_4a3ea86dc0e376 1-5
+.golangci.yml
+  h_4a3ea86dc0e376 1-21
+Makefile
+  h_4a3ea86dc0e376 1-36
+README.md
+  h_4a3ea86dc0e376 1-250
+cmd/polario/main.go
+  h_4a3ea86dc0e376 1-17
+docs/IMPLEMENTATION_PLAN.md
+  h_4a3ea86dc0e376 1-352
+docs/PRD.md
+  h_4a3ea86dc0e376 1-224
+go.mod
+  h_4a3ea86dc0e376 1-21
+go.sum
+  h_4a3ea86dc0e376 1-34
+internal/auth/browser.go
+  h_4a3ea86dc0e376 1-37
+internal/auth/discovery.go
+  h_4a3ea86dc0e376 1-142
+internal/auth/oauth.go
+  h_4a3ea86dc0e376 1-362
+internal/auth/oauth_test.go
+  h_4a3ea86dc0e376 1-594
+internal/auth/pkce.go
+  h_4a3ea86dc0e376 1-34
+internal/auth/types.go
+  h_4a3ea86dc0e376 1-96
+internal/bulk/bulk_test.go
+  h_4a3ea86dc0e376 1-396
+internal/bulk/reader.go
+  h_4a3ea86dc0e376 1-257
+internal/bulk/runner.go
+  h_4a3ea86dc0e376 1-93
+internal/cli/cmd_accounts.go
+  h_4a3ea86dc0e376 1-308
+internal/cli/cmd_api.go
+  h_4a3ea86dc0e376 1-244
+internal/cli/cmd_auth.go
+  h_4a3ea86dc0e376 1-344
+internal/cli/cmd_calendars.go
+  h_4a3ea86dc0e376 1-253
+internal/cli/cmd_config.go
+  h_4a3ea86dc0e376 1-117
+internal/cli/cmd_directories.go
+  h_4a3ea86dc0e376 1-212
+internal/cli/cmd_guide.go
+  h_4a3ea86dc0e376 1-83
+internal/cli/cmd_mcp.go
+  h_4a3ea86dc0e376 1-361
+internal/cli/cmd_media.go
+  h_4a3ea86dc0e376 1-216
+internal/cli/cmd_objects.go
+  h_4a3ea86dc0e376 1-487
+internal/cli/cmd_projects.go
+  h_4a3ea86dc0e376 1-152
+internal/cli/cmd_taxonomy.go
+  h_4a3ea86dc0e376 1-193
+internal/cli/output.go
+  h_4a3ea86dc0e376 1-159
+internal/cli/root.go
+  h_4a3ea86dc0e376 1-384
+internal/config/store.go
+  h_4a3ea86dc0e376 1-324
+internal/config/store_test.go
+  h_4a3ea86dc0e376 1-425
+internal/mcpclient/client.go
+  h_4a3ea86dc0e376 1-244
+internal/mcpclient/transport.go
+  h_4a3ea86dc0e376 1-193
+internal/mcpclient/transport_test.go
+  h_4a3ea86dc0e376 1-562
+internal/rest/client.go
+  h_4a3ea86dc0e376 1-230
+internal/rest/media.go
+  h_4a3ea86dc0e376 1-51
+internal/rest/media_test.go
+  h_4a3ea86dc0e376 1-514
+internal/version/version.go
+  h_4a3ea86dc0e376 1-16
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "02555a67083ace2f526eddf2d4e8fa8b06c52060",
+  "prompts": {},
+  "humans": {
+    "h_4a3ea86dc0e376": {
+      "author": "Marko Möller <m.moeller@plazz.ag>"
+    }
+  }
+}
