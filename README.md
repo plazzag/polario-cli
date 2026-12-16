@@ -11,6 +11,34 @@ Standalone Go CLI for managing Polario instances via **MCP (Model Context Protoc
 
 ---
 
+## CLI vs. Direct MCP Server: Differences, Pros & Cons
+
+Polario provides both a native **MCP Server** (`services/mcp`) and this **CLI Tool** (`polario`). While the CLI communicates directly with the MCP server and Polario REST API under the hood, their use cases and developer experiences differ significantly:
+
+### Comparison Matrix
+
+| Feature / Aspect | Native MCP Server | Polario CLI (`polario`) |
+|---|---|---|
+| **Primary Target** | MCP-native AI hosts (Claude Desktop, Cursor MCP, IDE plugins) | Shell scripts, CI/CD, humans in terminal, and AI agents with Bash access (Cline, Claude Code, Codex) |
+| **Setup Overhead** | Requires host-specific JSON config (`claude_desktop_config.json`, `.cline/mcp_settings.json`), process lifetime management, port forwarding | **Zero host config**: Run `polario login <url>` once, then any terminal or AI can run commands immediately |
+| **Prompt Token Efficiency** | Low — agent must send deep, nested JSON-RPC structures (`{"data": {"path": ..., "method": ..., "body": ...}}`) | **High (up to 80% token savings)**: Ergonomic flags like `polario projects create --title "Event"` save context window |
+| **Local File System Access** | Limited/difficult — binary files often need Base64 encoding inside prompt context, quickly hitting context limits | **Native file streaming**: Direct binary multipart upload (`polario media upload ./banner.png`) without memory blowup |
+| **Bulk Data Processing** | Manual — agent must slice, track indices, and handle 100-item batch limits in prompt logic | **Built-in 100-item chunking engine**: Automatically splits large JSON, JSONL, or CSV files into sequential batches with partial failure reporting |
+| **Scripting & Automation** | Difficult — cannot be piped in Unix shell pipelines | **Native Unix integration**: Standard `stdout`/`stderr` separation, piping (`polario projects list --json \| jq ...`), deterministic exit codes |
+| **Multi-Instance Workflows** | Typically static — one URL per host configuration entry | **Dynamic profiles**: Seamless switching across staging, production, and customer instances (`--profile`, `POLARIO_PROFILE`) |
+| **Schema Drift & Coverage** | 100% (the canonical server) | **100% identical**: Dynamically queries tools, skills, prompts, and instructions from the live instance, plus universal `mcp call` and `api` fallback |
+
+### When to use which?
+
+- **Use the Direct MCP Server if:**
+  - You are using Claude Desktop or an IDE setup where you prefer the model to see tools auto-injected into its tool-calling sidebar without granting terminal shell execution permissions.
+- **Use the Polario CLI if:**
+  - **AI Coding Agents (Cline, Claude Code, Cursor, Codex)**: The agent has bash access. The CLI uses dramatically fewer tokens, handles binary uploads cleanly from disk, and provides instant access without editing IDE config files.
+  - **CI/CD & DevOps**: Running automated provisioning, configuration checks, or content syncing in GitHub Actions or GitLab CI.
+  - **Developers & Admins**: Quick checks, batch CSV imports, media uploads, and multi-tenant management directly from your terminal.
+
+---
+
 ## Installation
 
 ### Go Install
