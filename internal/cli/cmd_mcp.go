@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/plazzag/polario-cli/internal/version"
 	"github.com/spf13/cobra"
 )
 
@@ -358,4 +361,47 @@ func newMCPCallCmd(app *App) *cobra.Command {
 	cmd.Flags().BoolVar(&envelope, "envelope", false, "Print the full MCP CallToolResult JSON envelope")
 
 	return cmd
+}
+
+func newMCPServeCmd(app *App) *cobra.Command {
+	return &cobra.Command{
+		Use:   "serve",
+		Short: "Run as an stdio MCP server for LibreChat/Cursor/Claude Desktop",
+		Args:  wrapArgs(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx := cmd.Context()
+			client, _, err := app.ConnectMCP(ctx)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				_ = client.Close()
+			}()
+
+			srv := mcp.NewServer(
+				&mcp.Implementation{Name: "polario-cli-bridge", Version: version.Version},
+				&mcp.ServerOptions{Instructions: client.Instructions()},
+			)
+
+			tools, err := client.ListTools(ctx)
+			if err != nil {
+				return err
+			}
+			for _, tool := range tools {
+				t := tool
+				// AddTool uses the raw ToolHandler to avoid schema inference issues
+				srv.AddTool(t, func(callCtx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+					var args map[string]any
+					if req.Params.Arguments != nil {
+						if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
+							return nil, err
+						}
+					}
+					return client.CallTool(callCtx, req.Params.Name, args)
+				})
+			}
+
+			return srv.Run(ctx, &mcp.StdioTransport{})
+		},
+	}
 }
