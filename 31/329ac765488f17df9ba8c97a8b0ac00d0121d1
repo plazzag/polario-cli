@@ -1,0 +1,38 @@
+README.md
+  h_4a3ea86dc0e376 225,227,229-237,239,241,243,255,265,268,270,272,279,282-283,285-287,289,291,299-314
+internal/auth/oauth.go
+  h_4a3ea86dc0e376 25,29,31-32,35,40
+internal/auth/oauth_test.go
+  h_4a3ea86dc0e376 595-651
+internal/auth/session.go
+  h_4a3ea86dc0e376 1-377
+internal/auth/types.go
+  h_4a3ea86dc0e376 42-47
+internal/cli/cli_test.go
+  h_4a3ea86dc0e376 89-93
+internal/cli/cmd_mcp.go
+  h_4a3ea86dc0e376 5,7,10,367-375,377-385,387,390-391,394,399-413,416-432
+internal/mcpbridge/bridge.go
+  h_4a3ea86dc0e376 1-254
+internal/mcpbridge/bridge_test.go
+  h_4a3ea86dc0e376 1-469
+internal/mcpbridge/proxy_tools.go
+  h_4a3ea86dc0e376 1-225
+internal/mcpbridge/sync.go
+  h_4a3ea86dc0e376 1-313
+internal/mcpbridge/tools.go
+  h_4a3ea86dc0e376 1-383
+internal/mcpbridge/tools_oauth.go
+  h_4a3ea86dc0e376 1-302
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "31329ac765488f17df9ba8c97a8b0ac00d0121d1",
+  "prompts": {},
+  "humans": {
+    "h_4a3ea86dc0e376": {
+      "author": "Marko Möller <m.moeller@plazz.ag>"
+    }
+  }
+}
