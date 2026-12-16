@@ -1,0 +1,32 @@
+.golangci.yml
+  h_4a3ea86dc0e376 18-21,25
+cmd/polario/main.go
+  h_4a3ea86dc0e376 1
+internal/auth/browser.go
+  h_4a3ea86dc0e376 1
+internal/bulk/bulk_test.go
+  h_4a3ea86dc0e376 362
+internal/bulk/reader.go
+  h_4a3ea86dc0e376 1
+internal/cli/cmd_guide.go
+  h_4a3ea86dc0e376 83
+internal/cli/root.go
+  h_4a3ea86dc0e376 1,158-159,162-163,170,172,175,177
+internal/config/store.go
+  h_4a3ea86dc0e376 40-41,174-175,179,181,184,186,196
+internal/config/store_test.go
+  h_4a3ea86dc0e376 210,291
+internal/mcpclient/transport_test.go
+  h_4a3ea86dc0e376 147
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7113bee1437c7e244cf66c5f79f35e0d700894af",
+  "prompts": {},
+  "humans": {
+    "h_4a3ea86dc0e376": {
+      "author": "Marko Möller <m.moeller@plazz.ag>"
+    }
+  }
+}
