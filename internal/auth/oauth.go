@@ -3,16 +3,13 @@ package auth
 import (
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"html"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -25,157 +22,22 @@ type callbackResult struct {
 // Polario instance, including discovery, dynamic client registration, loopback
 // callback handling, and authorization code exchange.
 func Login(ctx context.Context, httpClient *http.Client, instanceURL string, opts LoginOptions) (DiscoveryResult, string, TokenResult, error) {
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
+	session, err := StartLogin(ctx, httpClient, instanceURL, opts)
+	if err != nil {
+		return DiscoveryResult{}, "", TokenResult{}, err
+	}
+	defer session.Close()
+
+	if !opts.NoBrowser && opts.OnAuthURL == nil && session.BrowserError != "" {
+		return DiscoveryResult{}, "", TokenResult{}, fmt.Errorf("open browser: %s", session.BrowserError)
 	}
 
-	clientName := opts.ClientName
-	if clientName == "" {
-		clientName = defaultClientName
-	}
-	timeout := opts.Timeout
-	if timeout <= 0 {
-		timeout = defaultLoginTimeout
-	}
-
-	loginCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	discovery, err := Discover(loginCtx, httpClient, instanceURL)
+	tokenRes, err := session.Wait(ctx)
 	if err != nil {
 		return DiscoveryResult{}, "", TokenResult{}, err
 	}
 
-	codeVerifier, err := generateCodeVerifier()
-	if err != nil {
-		return DiscoveryResult{}, "", TokenResult{}, err
-	}
-	codeChallenge := codeChallengeS256(codeVerifier)
-
-	state, err := generateState()
-	if err != nil {
-		return DiscoveryResult{}, "", TokenResult{}, err
-	}
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return DiscoveryResult{}, "", TokenResult{}, fmt.Errorf("listen on loopback callback address: %w", err)
-	}
-	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
-	if !ok {
-		_ = ln.Close()
-		return DiscoveryResult{}, "", TokenResult{}, fmt.Errorf("unexpected listener address type %T", ln.Addr())
-	}
-	redirectURI := fmt.Sprintf("http://127.0.0.1:%d/callback", tcpAddr.Port)
-
-	resultCh := make(chan callbackResult, 1)
-	var deliverOnce sync.Once
-	deliver := func(res callbackResult) {
-		deliverOnce.Do(func() {
-			resultCh <- res
-		})
-	}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			writeCallbackHTML(w, http.StatusMethodNotAllowed, "Authentication Failed", "Method not allowed.")
-			return
-		}
-
-		q := r.URL.Query()
-		if errCode := q.Get("error"); errCode != "" {
-			desc := q.Get("error_description")
-			msg := errCode
-			if desc != "" {
-				msg = fmt.Sprintf("%s: %s", errCode, desc)
-			}
-			writeCallbackHTML(w, http.StatusBadRequest, "Authentication Failed", msg)
-			deliver(callbackResult{err: fmt.Errorf("OAuth authorization error: %s", msg)})
-			return
-		}
-
-		gotState := q.Get("state")
-		if subtle.ConstantTimeCompare([]byte(gotState), []byte(state)) != 1 {
-			writeCallbackHTML(w, http.StatusBadRequest, "Authentication Failed", "Invalid state parameter.")
-			deliver(callbackResult{err: fmt.Errorf("OAuth callback state mismatch")})
-			return
-		}
-
-		if gotIss := q.Get("iss"); gotIss != "" && gotIss != discovery.Issuer {
-			writeCallbackHTML(w, http.StatusBadRequest, "Authentication Failed", "Issuer mismatch.")
-			deliver(callbackResult{err: fmt.Errorf("OAuth callback issuer mismatch: got %q, want %q", gotIss, discovery.Issuer)})
-			return
-		}
-
-		code := q.Get("code")
-		if code == "" {
-			writeCallbackHTML(w, http.StatusBadRequest, "Authentication Failed", "Missing authorization code.")
-			deliver(callbackResult{err: fmt.Errorf("OAuth callback missing authorization code")})
-			return
-		}
-
-		writeCallbackHTML(w, http.StatusOK, "Authentication Successful", "You may close this window and return to the Polario CLI.")
-		deliver(callbackResult{code: code})
-	})
-
-	srv := &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-	go func() {
-		_ = srv.Serve(ln)
-	}()
-	defer func() {
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer shutdownCancel()
-		_ = srv.Shutdown(shutdownCtx)
-	}()
-
-	clientID, err := registerClient(loginCtx, httpClient, discovery.RegistrationEndpoint, clientName, redirectURI, discovery.Scope)
-	if err != nil {
-		return DiscoveryResult{}, "", TokenResult{}, err
-	}
-
-	authURL, err := buildAuthorizeURL(discovery, clientID, redirectURI, codeChallenge, state)
-	if err != nil {
-		return DiscoveryResult{}, "", TokenResult{}, err
-	}
-
-	if opts.OnAuthURL != nil {
-		opts.OnAuthURL(authURL)
-	}
-	if !opts.NoBrowser {
-		if err := OpenBrowser(authURL); err != nil && opts.OnAuthURL == nil {
-			return DiscoveryResult{}, "", TokenResult{}, fmt.Errorf("open browser: %w", err)
-		}
-	}
-
-	var cb callbackResult
-	select {
-	case cb = <-resultCh:
-		if cb.err != nil {
-			return DiscoveryResult{}, "", TokenResult{}, cb.err
-		}
-	case <-loginCtx.Done():
-		return DiscoveryResult{}, "", TokenResult{}, fmt.Errorf("waiting for OAuth callback: %w", loginCtx.Err())
-	}
-
-	form := url.Values{
-		"grant_type":    {GrantTypeAuthorizationCode},
-		"client_id":     {clientID},
-		"code":          {cb.code},
-		"redirect_uri":  {redirectURI},
-		"code_verifier": {codeVerifier},
-		"resource":      {discovery.Resource},
-	}
-
-	tokenRes, err := doTokenRequest(loginCtx, httpClient, discovery.TokenEndpoint, form, false)
-	if err != nil {
-		return DiscoveryResult{}, "", TokenResult{}, err
-	}
-
-	return discovery, clientID, tokenRes, nil
+	return session.Discovery, session.ClientID, tokenRes, nil
 }
 
 // Refresh exchanges a rotating refresh token for a new access and refresh token pair.

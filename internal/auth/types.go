@@ -39,10 +39,12 @@ type DiscoveryResult struct {
 
 // LoginOptions configures the interactive OAuth 2.1 browser login flow.
 type LoginOptions struct {
-	ClientName string // default: "Polario CLI"
-	NoBrowser  bool
-	OnAuthURL  func(string)
-	Timeout    time.Duration // default: 5 * time.Minute
+	ClientName   string // default: "Polario CLI"
+	NoBrowser    bool
+	OnAuthURL    func(string)
+	Timeout      time.Duration // default: 5 * time.Minute
+	CallbackAddr string        // default: "127.0.0.1:0"
+	RedirectURI  string        // default: "http://127.0.0.1:<port>/callback"
 }
 
 // TokenResult holds the OAuth 2.1 tokens returned from a token endpoint request.
