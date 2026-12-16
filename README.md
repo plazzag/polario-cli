@@ -217,6 +217,108 @@ polario swagger
 polario swagger calendar
 ```
 
+
+---
+
+## LibreChat & Stdio MCP Integration (`polario mcp serve`)
+
+The CLI includes a built-in stdio MCP server bridge (`polario mcp serve`). This allows MCP-native chat platforms like **LibreChat**, **Cursor**, and **Claude Desktop** to access all Polario tools, instructions, and skills with automated OAuth 2.1 authentication and rotating token management — without manually managing JWTs or reverse proxies.
+
+### Quickstart with LibreChat
+
+#### 1. Authenticate Once on the Host
+
+Log in via browser SSO to store rotating credentials:
+
+```bash
+polario login https://meine-instanz.polario.de
+# Or with a named profile:
+polario login https://staging.polario.de --name staging
+```
+
+Verify authentication and server connectivity:
+
+```bash
+polario status
+```
+
+#### 2. Configure `librechat.yaml`
+
+Add `polario` to the `mcpServers` section of your `librechat.yaml`:
+
+```yaml
+mcpServers:
+  polario:
+    type: stdio
+    command: polario
+    args:
+      - mcp
+      - serve
+```
+
+##### Multi-Instance / Specific Profile
+
+To target a specific saved profile instead of the active default:
+
+```yaml
+mcpServers:
+  polario-staging:
+    type: stdio
+    command: polario
+    args:
+      - --profile
+      - staging
+      - mcp
+      - serve
+```
+
+Or pass the profile via environment variable:
+
+```yaml
+mcpServers:
+  polario:
+    type: stdio
+    command: polario
+    args:
+      - mcp
+      - serve
+    env:
+      POLARIO_PROFILE: "staging"
+```
+
+#### 3. Docker Deployments (LibreChat in `docker-compose`)
+
+When running LibreChat in Docker containers, the container needs access to the `polario` binary and your local credential store:
+
+1. Copy or download the Linux static binary (`polario_linux_amd64` or `polario_linux_arm64` from [Releases](https://github.com/plazzag/polario-cli/releases)) to your host (e.g. `/usr/local/bin/polario`).
+2. Mount the binary and config file in your `docker-compose.override.yml`:
+
+```yaml
+services:
+  api:
+    volumes:
+      # Mount the static polario binary into container PATH
+      - /usr/local/bin/polario:/usr/local/bin/polario:ro
+      # Mount stored credentials (Linux: ~/.config/polario-cli, macOS: ~/Library/Application Support/polario-cli)
+      - ~/.config/polario-cli:/root/.config/polario-cli:rw
+    environment:
+      - POLARIO_CONFIG=/root/.config/polario-cli/config.json
+```
+
+*(Note for macOS hosts: mount `"$HOME/Library/Application Support/polario-cli":/root/.config/polario-cli:rw`)*
+
+#### 4. Restart LibreChat
+
+Restart your LibreChat service:
+
+```bash
+docker compose restart api
+# Or for local installations:
+npm run backend
+```
+
+In the LibreChat web interface, create a new chat or agent preset, enable the **polario** MCP tools, and you can immediately query, create, update, and manage your Polario instance.
+
 ---
 
 ## Exit Codes
