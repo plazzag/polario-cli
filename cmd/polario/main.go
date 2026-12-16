@@ -1,3 +1,4 @@
+// Package main is the entry point for the polario CLI binary.
 package main
 
 import (

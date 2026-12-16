@@ -1,3 +1,4 @@
+// Package bulk provides multi-format item reading and 100-item auto-chunking execution for Polario CLI bulk operations.
 package bulk
 
 import (

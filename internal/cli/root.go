@@ -1,3 +1,4 @@
+// Package cli implements the Cobra command hierarchy and I/O contract for the polario CLI.
 package cli
 
 import (
@@ -154,24 +155,26 @@ func (a *App) PrintToolResult(res *mcp.CallToolResult, envelope bool) error {
 		writeErr = WriteJSON(a.stdout(), res.StructuredContent)
 	default:
 		texts := extractTextContent(res.Content)
-		if len(texts) > 0 {
+		switch {
+		case len(texts) > 0:
 			joined := strings.Join(texts, "\n")
 			trimmed := strings.TrimSpace(joined)
-			if json.Valid([]byte(trimmed)) {
+			switch {
+			case json.Valid([]byte(trimmed)):
 				var parsed any
 				if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
 					writeErr = WriteJSON(a.stdout(), parsed)
 				} else {
 					_, writeErr = fmt.Fprintln(a.stdout(), joined)
 				}
-			} else if a.JSONOutput {
+			case a.JSONOutput:
 				writeErr = WriteJSON(a.stdout(), map[string]any{"text": joined})
-			} else {
+			default:
 				_, writeErr = fmt.Fprintln(a.stdout(), joined)
 			}
-		} else if len(res.Content) > 0 {
+		case len(res.Content) > 0:
 			writeErr = WriteJSON(a.stdout(), res.Content)
-		} else if a.JSONOutput {
+		case a.JSONOutput:
 			writeErr = WriteJSON(a.stdout(), map[string]any{})
 		}
 	}

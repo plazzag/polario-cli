@@ -37,8 +37,8 @@ type Profile struct {
 	TokenEndpoint         string `json:"tokenEndpoint"`
 }
 
-// ConfigFile is the on-disk JSON representation of stored profiles.
-type ConfigFile struct {
+// File is the on-disk JSON representation of stored profiles.
+type File struct {
 	ActiveProfile string             `json:"activeProfile"`
 	Profiles      map[string]Profile `json:"profiles"`
 }
@@ -171,19 +171,19 @@ func DefaultProfileName(instanceURL string) string {
 	return strings.ReplaceAll(strings.ToLower(parsed.Host), ":", "-")
 }
 
-// Load reads and parses the config file, returning an empty ConfigFile if it does not exist.
-func (s *Store) Load() (ConfigFile, error) {
+// Load reads and parses the config file, returning an empty File if it does not exist.
+func (s *Store) Load() (File, error) {
 	data, err := os.ReadFile(s.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return ConfigFile{Profiles: map[string]Profile{}}, nil
+			return File{Profiles: map[string]Profile{}}, nil
 		}
-		return ConfigFile{}, fmt.Errorf("read config file %q: %w", s.path, err)
+		return File{}, fmt.Errorf("read config file %q: %w", s.path, err)
 	}
 
-	var cfg ConfigFile
+	var cfg File
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return ConfigFile{}, fmt.Errorf("parse config file %q: %w", s.path, err)
+		return File{}, fmt.Errorf("parse config file %q: %w", s.path, err)
 	}
 	if cfg.Profiles == nil {
 		cfg.Profiles = map[string]Profile{}
@@ -193,7 +193,7 @@ func (s *Store) Load() (ConfigFile, error) {
 }
 
 // Save atomically writes cfg to disk with 0700 directory and 0600 file permissions.
-func (s *Store) Save(cfg ConfigFile) error {
+func (s *Store) Save(cfg File) error {
 	if cfg.Profiles == nil {
 		cfg.Profiles = map[string]Profile{}
 	}

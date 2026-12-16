@@ -8,7 +8,6 @@ linters:
   enable:
     - errcheck
     - gocritic
-    - gofmt
     - govet
     - ineffassign
     - misspell
@@ -16,6 +15,11 @@ linters:
     - staticcheck
     - unused
 
+formatters:
+  enable:
+    - gofmt
+
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0
+

@@ -144,7 +144,7 @@ func TestTokenManager_MissingRefreshTokenReturnsErrAuthExpired(t *testing.T) {
 func TestTokenManager_ConcurrentAccessTokenSerializesRefresh(t *testing.T) {
 	var refreshCalls atomic.Int32
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		refreshCalls.Add(1)
 		time.Sleep(25 * time.Millisecond)
 

@@ -359,7 +359,7 @@ func TestRunChunks_FailFast(t *testing.T) {
 		items := makeTestItems(250)
 		calls := 0
 
-		summary := RunChunks(context.Background(), items, RunOptions{FailFast: true}, func(_ context.Context, chunk []map[string]any) (int, []Failure, error) {
+		summary := RunChunks(context.Background(), items, RunOptions{FailFast: true}, func(_ context.Context, _ []map[string]any) (int, []Failure, error) {
 			calls++
 			return 0, nil, errors.New("boom")
 		})

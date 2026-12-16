@@ -207,7 +207,7 @@ func TestStoreSaveAndLoadRoundTrip(t *testing.T) {
 		t.Fatal("Profiles map is nil, want non-nil empty map")
 	}
 
-	want := ConfigFile{
+	want := File{
 		ActiveProfile: "demo",
 		Profiles: map[string]Profile{
 			"demo": {
@@ -288,7 +288,7 @@ func TestStoreResolveProfilePrecedence(t *testing.T) {
 		t.Fatalf("ResolveProfile on empty store err = %v, want ErrNotLoggedIn", err)
 	}
 
-	cfg := ConfigFile{
+	cfg := File{
 		ActiveProfile: "active-prof",
 		Profiles: map[string]Profile{
 			"active-prof":   {Name: "active-prof", InstanceURL: "https://active.example.com"},

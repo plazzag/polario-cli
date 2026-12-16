@@ -1,3 +1,4 @@
+// Package auth implements OAuth 2.1 + PKCE discovery, browser login, and token refresh for Polario.
 package auth
 
 import (
