@@ -1,0 +1,14 @@
+README.md
+  h_4a3ea86dc0e376 220-321
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "57ef92e85a7f7a3c5a6a5885a31fb9e3c2ac33cc",
+  "prompts": {},
+  "humans": {
+    "h_4a3ea86dc0e376": {
+      "author": "Marko Möller <m.moeller@plazz.ag>"
+    }
+  }
+}
