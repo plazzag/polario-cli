@@ -107,17 +107,31 @@ func (b *Bridge) handleOAuthStart(_ context.Context, req *mcp.CallToolRequest) (
 	}), nil
 }
 
+func (b *Bridge) clearPendingIfCurrent(p *pendingOAuth) {
+	b.mu.Lock()
+	if b.pending == p {
+		b.pending = nil
+	}
+	b.mu.Unlock()
+}
+
 func (b *Bridge) watchPendingLogin(p *pendingOAuth) {
 	select {
 	case <-p.session.CallbackReady():
-		_, _ = b.finalizeLogin(p.ctx, p, "")
+		_, _ = b.finalizeLogin(p, "")
 	case <-p.ctx.Done():
 		p.session.Close()
+		p.finalizeMu.Lock()
+		alreadyFinalized := p.finalized
+		p.finalizeMu.Unlock()
+		if !alreadyFinalized {
+			b.clearPendingIfCurrent(p)
+		}
 		p.markDone()
 	}
 }
 
-func (b *Bridge) finalizeLogin(ctx context.Context, p *pendingOAuth, manualInput string) (config.Profile, error) {
+func (b *Bridge) finalizeLogin(p *pendingOAuth, manualInput string) (config.Profile, error) {
 	p.finalizeMu.Lock()
 	defer p.finalizeMu.Unlock()
 
@@ -129,17 +143,30 @@ func (b *Bridge) finalizeLogin(ctx context.Context, p *pendingOAuth, manualInput
 		tok auth.TokenResult
 		err error
 	)
-	if strings.TrimSpace(manualInput) != "" {
-		tok, err = p.session.CompleteWithCallback(ctx, manualInput)
+	trimmedManual := strings.TrimSpace(manualInput)
+	if trimmedManual != "" {
+		tok, err = p.session.CompleteWithCallback(p.ctx, trimmedManual)
+		if err != nil {
+			// Keep the pending session alive on recoverable manual input mistakes
+			// (typos, state mismatch, malformed callbackUrl) unless the session itself expired.
+			if p.ctx.Err() != nil || time.Now().After(p.session.ExpiresAt) {
+				p.finalized = true
+				p.resultErr = err
+				b.clearPendingIfCurrent(p)
+				p.cancel()
+				p.markDone()
+			}
+			return config.Profile{}, err
+		}
 	} else {
-		tok, err = p.session.Wait(ctx)
-	}
-	if err != nil {
-		p.finalized = true
-		p.resultErr = err
-		p.cancel()
-		p.markDone()
-		return config.Profile{}, err
+		tok, err = p.session.Wait(p.ctx)
+		if err != nil {
+			p.finalized = true
+			p.resultErr = err
+			p.cancel()
+			p.markDone()
+			return config.Profile{}, err
+		}
 	}
 
 	scope := strings.TrimSpace(tok.Scope)
@@ -166,6 +193,7 @@ func (b *Bridge) finalizeLogin(ctx context.Context, p *pendingOAuth, manualInput
 		if err := b.store.UpsertProfile(profile, true); err != nil {
 			p.finalized = true
 			p.resultErr = fmt.Errorf("save OAuth2 profile: %w", err)
+			b.clearPendingIfCurrent(p)
 			p.cancel()
 			p.markDone()
 			return config.Profile{}, p.resultErr
@@ -183,23 +211,21 @@ func (b *Bridge) finalizeLogin(ctx context.Context, p *pendingOAuth, manualInput
 		return profile, nil
 	}
 
-	connectCtx, cancel := context.WithTimeout(ctx, b.requestTimeout)
+	// Decouple upstream MCP initialization from per-request tool-call timeouts and
+	// remaining login-link TTL once OAuth2 tokens have been issued.
+	connectCtx, cancel := context.WithTimeout(b.lifeCtx, b.requestTimeout)
 	defer cancel()
 
 	if err := b.connectProfile(connectCtx, profile); err != nil {
 		p.finalized = true
-		p.resultErr = fmt.Errorf("OAuth2 login succeeded but MCP connection failed: %w", err)
+		p.resultErr = fmt.Errorf("OAuth2 login succeeded and credentials were saved, but MCP connection failed: %w", err)
+		b.clearPendingIfCurrent(p)
 		p.cancel()
 		p.markDone()
 		return config.Profile{}, p.resultErr
 	}
 
-	b.mu.Lock()
-	if b.pending == p {
-		b.pending = nil
-	}
-	b.mu.Unlock()
-
+	b.clearPendingIfCurrent(p)
 	p.finalized = true
 	p.resultProfile = profile
 	p.cancel()
@@ -240,10 +266,28 @@ func (b *Bridge) handleOAuthComplete(ctx context.Context, req *mcp.CallToolReque
 		manualInput = strings.TrimSpace(args.Code)
 	}
 	if manualInput != "" {
-		if _, err := b.finalizeLogin(ctx, pending, manualInput); err != nil {
-			return errorToolResult(fmt.Sprintf("OAuth 2.1 completion failed: %v", err)), nil
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := b.finalizeLogin(pending, manualInput)
+			errCh <- err
+		}()
+
+		select {
+		case err := <-errCh:
+			if err != nil {
+				pending.finalizeMu.Lock()
+				finalized := pending.finalized
+				pending.finalizeMu.Unlock()
+				if finalized {
+					b.clearPendingIfCurrent(pending)
+					return errorToolResult(fmt.Sprintf("OAuth 2.1 completion failed: %v. Call polario_oauth_start to try again.", err)), nil
+				}
+				return errorToolResult(fmt.Sprintf("OAuth 2.1 completion failed (the login session is still active; you can retry polario_oauth_complete with the full callbackUrl): %v", err)), nil
+			}
+			return jsonToolResult(b.connectedSummary("OAuth 2.1 login completed and connected to Polario.")), nil
+		case <-ctx.Done():
+			return errorToolResult(fmt.Sprintf("OAuth 2.1 completion request canceled (%v). Call polario_status to verify whether the connection completed.", ctx.Err())), nil
 		}
-		return jsonToolResult(b.connectedSummary("OAuth 2.1 login completed and connected to Polario.")), nil
 	}
 
 	waitSec := defaultCompleteWaitSeconds

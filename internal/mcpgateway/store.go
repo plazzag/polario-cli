@@ -343,8 +343,29 @@ func (s *Store) DeleteGrant(grantID string) error {
 	return nil
 }
 
+// FindGrantByToken looks up a grant matching rawToken as either an access or refresh token.
+func (s *Store) FindGrantByToken(rawToken string) (Grant, bool) {
+	want := hashToken(rawToken)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, g := range s.state.Grants {
+		matchAccess := g.AccessTokenHash != "" && subtle.ConstantTimeCompare([]byte(g.AccessTokenHash), []byte(want)) == 1
+		matchRefresh := g.RefreshTokenHash != "" && subtle.ConstantTimeCompare([]byte(g.RefreshTokenHash), []byte(want)) == 1
+		if matchAccess || matchRefresh {
+			return g, true
+		}
+	}
+	return Grant{}, false
+}
+
 // RevokeByToken revokes any grant matching rawToken (as access or refresh token) and returns its grant ID.
 func (s *Store) RevokeByToken(rawToken string) (string, bool, error) {
+	return s.RevokeByTokenForClient(rawToken, "")
+}
+
+// RevokeByTokenForClient revokes a grant matching rawToken (as access or refresh token).
+// When expectedClientID is non-empty, revocation only proceeds if the grant belongs to expectedClientID.
+func (s *Store) RevokeByTokenForClient(rawToken, expectedClientID string) (string, bool, error) {
 	want := hashToken(rawToken)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -352,6 +373,9 @@ func (s *Store) RevokeByToken(rawToken string) (string, bool, error) {
 		matchAccess := g.AccessTokenHash != "" && subtle.ConstantTimeCompare([]byte(g.AccessTokenHash), []byte(want)) == 1
 		matchRefresh := g.RefreshTokenHash != "" && subtle.ConstantTimeCompare([]byte(g.RefreshTokenHash), []byte(want)) == 1
 		if matchAccess || matchRefresh {
+			if expectedClientID != "" && g.DownstreamClientID != expectedClientID {
+				return "", false, nil
+			}
 			delete(s.state.Grants, id)
 			if err := s.saveLocked(); err != nil {
 				s.state.Grants[id] = g

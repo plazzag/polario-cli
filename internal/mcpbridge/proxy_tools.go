@@ -177,12 +177,12 @@ func (b *Bridge) handleMCPSkills(ctx context.Context, req *mcp.CallToolRequest) 
 	}
 
 	b.mu.Lock()
-	client := b.client
+	connected := b.connected
 	targetURL := b.targetURL
 	skills := append([]*mcp.Resource(nil), b.upstreamSkills...)
 	b.mu.Unlock()
 
-	if client == nil {
+	if !connected {
 		return errorToolResult(notConnectedMessage(targetURL)), nil
 	}
 
@@ -190,10 +190,20 @@ func (b *Bridge) handleMCPSkills(ctx context.Context, req *mcp.CallToolRequest) 
 		callCtx, cancel := context.WithTimeout(ctx, b.requestTimeout)
 		defer cancel()
 
-		content, err := client.GetSkill(callCtx, skillName)
+		client, targetURL, err := b.ensureClient(callCtx)
 		if err != nil {
 			if errors.Is(err, auth.ErrAuthExpired) {
-				b.disconnectUpstream(false)
+				return errorToolResult(fmt.Sprintf("Polario OAuth2 session expired for %s (%v). Call polario_oauth_start to sign in again.", targetURL, err)), nil
+			}
+			return errorToolResult(fmt.Sprintf("reconnect to Polario environment %s failed: %v", targetURL, err)), nil
+		}
+		if client == nil {
+			return errorToolResult(notConnectedMessage(targetURL)), nil
+		}
+
+		content, err := client.GetSkill(callCtx, skillName)
+		if err != nil {
+			if b.handleUpstreamError(client, err) {
 				return errorToolResult(fmt.Sprintf("Polario OAuth2 session expired for %s (%v). Call polario_oauth_start to sign in again.", targetURL, err)), nil
 			}
 			return errorToolResult(fmt.Sprintf("read Polario skill %q: %v", skillName, err)), nil

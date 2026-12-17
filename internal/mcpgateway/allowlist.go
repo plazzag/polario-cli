@@ -12,6 +12,7 @@ import (
 
 type instanceRule struct {
 	exactURL       string
+	exactOrigin    string
 	exactHost      string
 	wildcardSuffix string // e.g. ".polario.de"
 }
@@ -51,7 +52,15 @@ func ParseInstancePolicy(patterns []string) (*InstancePolicy, error) {
 				if err != nil {
 					return nil, fmt.Errorf("invalid allowed instance URL %q: %w", raw, err)
 				}
-				policy.rules = append(policy.rules, instanceRule{exactURL: norm})
+				parsed, err := url.Parse(norm)
+				if err != nil || parsed.Host == "" {
+					return nil, fmt.Errorf("invalid allowed instance URL %q", raw)
+				}
+				origin := strings.ToLower(parsed.Scheme) + "://" + strings.ToLower(parsed.Host)
+				policy.rules = append(policy.rules, instanceRule{
+					exactURL:    norm,
+					exactOrigin: origin,
+				})
 				if _, ok := seenSuggestions[norm]; !ok {
 					seenSuggestions[norm] = struct{}{}
 					policy.suggestions = append(policy.suggestions, norm)
@@ -149,10 +158,28 @@ func (p *InstancePolicy) ValidateUpstreamEndpoint(rawURL string) error {
 	}
 
 	origin := scheme + "://" + strings.ToLower(parsed.Host)
-	if !p.Allowed(origin) {
+	if !p.allowedOrigin(origin, host) {
 		return fmt.Errorf("upstream endpoint %q is not allowed by instance policy", origin)
 	}
 	return nil
+}
+
+func (p *InstancePolicy) allowedOrigin(origin, host string) bool {
+	if p == nil || len(p.rules) == 0 {
+		return true
+	}
+	for _, r := range p.rules {
+		if r.exactOrigin != "" && origin == r.exactOrigin {
+			return true
+		}
+		if r.exactHost != "" && host == r.exactHost {
+			return true
+		}
+		if r.wildcardSuffix != "" && strings.HasSuffix(host, r.wildcardSuffix) && len(host) > len(r.wildcardSuffix) {
+			return true
+		}
+	}
+	return false
 }
 
 // ValidateDiscovery verifies that all URLs returned by upstream OAuth discovery

@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	mcpauth "github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/plazzag/polario-cli/internal/auth"
 	"github.com/plazzag/polario-cli/internal/config"
@@ -401,23 +401,18 @@ func (g *Gateway) evictStaleUpstreamClientIfNeeded(instanceURL string, err error
 
 // shouldEvictRuntimeOnError reports whether err indicates a permanently broken
 // upstream StreamableClientTransport session (since MaxRetries: -1 leaves the
-// SDK jsonrpc2 connection closed on transport/session failures).
+// SDK jsonrpc2 connection closed on non-rejected transport/session failures).
+// Normal JSON-RPC errors and transport-rejected transient errors (*jsonrpc.Error)
+// leave the upstream session healthy and must not tear down the cached runtime.
 func shouldEvictRuntimeOnError(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
-	if errors.Is(err, mcp.ErrConnectionClosed) ||
-		errors.Is(err, mcp.ErrSessionMissing) ||
-		errors.Is(err, io.EOF) ||
-		errors.Is(err, io.ErrUnexpectedEOF) {
+	if errors.Is(err, mcp.ErrConnectionClosed) || errors.Is(err, mcp.ErrSessionMissing) {
 		return true
 	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "connection closed") ||
-		strings.Contains(msg, "session not found") ||
-		strings.Contains(msg, "broken pipe") ||
-		strings.Contains(msg, "connection reset") ||
-		strings.Contains(msg, "calling ")
+	var jerr *jsonrpc.Error
+	return !errors.As(err, &jerr)
 }
 
 func (g *Gateway) evictGrantRuntime(grantID string) {

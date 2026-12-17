@@ -560,3 +560,93 @@ func TestClient_EndToEndWithMCPServer(t *testing.T) {
 		t.Fatalf("GetPrompt messages len = %d, want 1", len(promptRes.Messages))
 	}
 }
+
+func TestTokenManager_UnknownExpiryAndShortLivedTokens(t *testing.T) {
+	baseTime := time.Unix(1_700_000_000, 0)
+
+	// 1. ExpiresAt == 0 (omitted expires_in) without refresh token is usable until 401.
+	tmNoExpiry := NewTokenManager(nil, config.Profile{
+		Name:        "no-expiry",
+		AccessToken: "at-no-expiry",
+		ExpiresAt:   0,
+	}, nil)
+	tmNoExpiry.now = func() time.Time { return baseTime }
+
+	tok, err := tmNoExpiry.AccessToken(context.Background(), false)
+	if err != nil || tok != "at-no-expiry" {
+		t.Fatalf("AccessToken(ExpiresAt=0) = (%q, %v), want (at-no-expiry, nil)", tok, err)
+	}
+	if _, err := tmNoExpiry.AccessToken(context.Background(), true); !errors.Is(err, auth.ErrAuthExpired) {
+		t.Fatalf("forced refresh without refresh token = %v, want ErrAuthExpired", err)
+	}
+
+	// 2. Short-lived token (<= 60s) without refresh token stays usable until actual expiry.
+	tmShortNoRT := NewTokenManager(nil, config.Profile{
+		Name:        "short-no-rt",
+		AccessToken: "at-short",
+		ExpiresAt:   baseTime.Unix() + 30,
+	}, nil)
+	tmShortNoRT.now = func() time.Time { return baseTime }
+
+	tok, err = tmShortNoRT.AccessToken(context.Background(), false)
+	if err != nil || tok != "at-short" {
+		t.Fatalf("AccessToken(short, no RT) = (%q, %v), want (at-short, nil)", tok, err)
+	}
+	tmShortNoRT.now = func() time.Time { return baseTime.Add(31 * time.Second) }
+	if _, err := tmShortNoRT.AccessToken(context.Background(), false); !errors.Is(err, auth.ErrAuthExpired) {
+		t.Fatalf("AccessToken(after short expiry) = %v, want ErrAuthExpired", err)
+	}
+
+	// 3. Short-lived token returned from Refresh does not loop-refresh on consecutive calls
+	// and preserves the profile's custom scope.
+	var (
+		refreshCalls atomic.Int32
+		seenScope    string
+		mu           sync.Mutex
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		refreshCalls.Add(1)
+		_ = r.ParseForm()
+		mu.Lock()
+		seenScope = r.Form.Get("scope")
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "at-short-rotated",
+			"refresh_token": "rt-short-rotated",
+			"expires_in":    30,
+			"scope":         "mcp:tools custom:write",
+			"token_type":    "Bearer",
+		})
+	}))
+	defer srv.Close()
+
+	tmShort := NewTokenManager(nil, config.Profile{
+		Name:          "short-rt",
+		TokenEndpoint: srv.URL,
+		ClientID:      "cli-123",
+		Resource:      "https://example.polario.app/api/mcp",
+		AccessToken:   "at-old",
+		RefreshToken:  "rt-old",
+		ExpiresAt:     time.Now().Unix() - 10,
+		Scope:         "mcp:tools custom:write",
+	}, srv.Client())
+
+	tok1, err := tmShort.AccessToken(context.Background(), false)
+	if err != nil || tok1 != "at-short-rotated" {
+		t.Fatalf("first short refresh = (%q, %v), want (at-short-rotated, nil)", tok1, err)
+	}
+	tok2, err := tmShort.AccessToken(context.Background(), false)
+	if err != nil || tok2 != "at-short-rotated" {
+		t.Fatalf("second AccessToken after short refresh = (%q, %v), want (at-short-rotated, nil)", tok2, err)
+	}
+	if got := refreshCalls.Load(); got != 1 {
+		t.Fatalf("refreshCalls = %d, want 1 (should not spin-refresh short-lived tokens)", got)
+	}
+	mu.Lock()
+	gotScope := seenScope
+	mu.Unlock()
+	if gotScope != "mcp:tools custom:write" {
+		t.Errorf("refresh scope = %q, want %q", gotScope, "mcp:tools custom:write")
+	}
+}

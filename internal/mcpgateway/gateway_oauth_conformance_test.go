@@ -288,3 +288,61 @@ func TestNormalizePublicURLAndRedirectURIValidation(t *testing.T) {
 		t.Errorf("missing redirect_uri on /token: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestGatewayRevokeRequiresConfidentialAuthAndOwnership(t *testing.T) {
+	t.Parallel()
+	polario := newMockPolarioInstance(t, "revoke-auth")
+	gw, gwSrv := startTestGateway(t, func(baseURL string) Options {
+		return Options{PublicURL: baseURL, Stderr: io.Discard}
+	})
+
+	basicTok := runBrowserOAuthFlow(t, gwSrv.URL, polario.server.URL, auth.TokenEndpointAuthBasic)
+	otherClientID, _ := registerTestClient(t, gwSrv.URL, "https://other.example.com/cb", auth.TokenEndpointAuthNone)
+
+	// 1. Unauthenticated /revoke for a confidential client's token must return 401 and NOT revoke it.
+	unauthReq, _ := http.NewRequest(http.MethodPost, gwSrv.URL+"/revoke", strings.NewReader(url.Values{"token": {basicTok.AccessToken}}.Encode()))
+	unauthReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	unauthResp, err := http.DefaultClient.Do(unauthReq)
+	if err != nil {
+		t.Fatalf("unauthenticated POST /revoke: %v", err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated /revoke for confidential client status = %d, want 401", unauthResp.StatusCode)
+	}
+	if _, ok := gw.store.FindGrantByAccessToken(basicTok.AccessToken); !ok {
+		t.Fatal("confidential client grant was revoked without client authentication")
+	}
+
+	// 2. Different authenticated client attempting to revoke another client's token must NOT revoke it (RFC 7009 §2.1/§2.2).
+	crossForm := url.Values{"client_id": {otherClientID}, "token": {basicTok.AccessToken}}
+	crossReq, _ := http.NewRequest(http.MethodPost, gwSrv.URL+"/revoke", strings.NewReader(crossForm.Encode()))
+	crossReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	crossResp, err := http.DefaultClient.Do(crossReq)
+	if err != nil {
+		t.Fatalf("cross-client POST /revoke: %v", err)
+	}
+	_ = crossResp.Body.Close()
+	if crossResp.StatusCode != http.StatusOK {
+		t.Fatalf("cross-client /revoke status = %d, want 200", crossResp.StatusCode)
+	}
+	if _, ok := gw.store.FindGrantByAccessToken(basicTok.AccessToken); !ok {
+		t.Fatal("grant was revoked by a different client that does not own the token")
+	}
+
+	// 3. Owning confidential client authenticating with valid Basic credentials revokes the grant.
+	ownerReq, _ := http.NewRequest(http.MethodPost, gwSrv.URL+"/revoke", strings.NewReader(url.Values{"token": {basicTok.AccessToken}}.Encode()))
+	ownerReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	ownerReq.SetBasicAuth(basicTok.ClientID, basicTok.ClientSecret)
+	ownerResp, err := http.DefaultClient.Do(ownerReq)
+	if err != nil {
+		t.Fatalf("owner POST /revoke: %v", err)
+	}
+	_ = ownerResp.Body.Close()
+	if ownerResp.StatusCode != http.StatusOK {
+		t.Fatalf("owner /revoke status = %d, want 200", ownerResp.StatusCode)
+	}
+	if _, ok := gw.store.FindGrantByAccessToken(basicTok.AccessToken); ok {
+		t.Fatal("expected owning confidential client /revoke to delete grant")
+	}
+}

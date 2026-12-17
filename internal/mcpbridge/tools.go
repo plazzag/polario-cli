@@ -149,20 +149,30 @@ func (b *Bridge) handleStatus(_ context.Context, _ *mcp.CallToolRequest) (*mcp.C
 		finalErr := pending.resultErr
 		pending.finalizeMu.Unlock()
 
-		pendingInfo := map[string]any{
-			"environment":      pending.instanceURL,
-			"profile":          pending.profileName,
-			"authorizationUrl": pending.session.AuthorizationURL,
-			"redirectUri":      pending.session.RedirectURI,
-			"expiresAt":        pending.session.ExpiresAt.UTC().Format(time.RFC3339),
-			"finalized":        finalized,
+		if !finalized && time.Now().After(pending.session.ExpiresAt) {
+			b.clearPendingIfCurrent(pending)
+			pending.cancel()
+			pending.session.Close()
+			pending.markDone()
+		} else {
+			pendingInfo := map[string]any{
+				"environment":      pending.instanceURL,
+				"profile":          pending.profileName,
+				"authorizationUrl": pending.session.AuthorizationURL,
+				"redirectUri":      pending.session.RedirectURI,
+				"expiresAt":        pending.session.ExpiresAt.UTC().Format(time.RFC3339),
+				"finalized":        finalized,
+			}
+			if finalErr != nil {
+				pendingInfo["error"] = finalErr.Error()
+				resp["pendingOAuth"] = pendingInfo
+				resp["nextAction"] = "The previous OAuth2 login attempt failed. Call polario_oauth_start to start a new login process."
+			} else {
+				resp["pendingOAuth"] = pendingInfo
+				resp["nextAction"] = "OAuth2 login is in progress. Ask the user to open authorizationUrl and then call polario_oauth_complete."
+			}
+			return jsonToolResult(resp), nil
 		}
-		if finalErr != nil {
-			pendingInfo["error"] = finalErr.Error()
-		}
-		resp["pendingOAuth"] = pendingInfo
-		resp["nextAction"] = "OAuth2 login is in progress. Ask the user to open authorizationUrl and then call polario_oauth_complete."
-		return jsonToolResult(resp), nil
 	}
 
 	if targetURL == "" {

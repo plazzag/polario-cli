@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/plazzag/polario-cli/internal/auth"
 	"github.com/plazzag/polario-cli/internal/config"
@@ -15,7 +16,11 @@ import (
 )
 
 func (b *Bridge) connectProfile(ctx context.Context, profile config.Profile) error {
-	client, err := mcpclient.Connect(ctx, b.store, profile, b.requestTimeout)
+	client, err := mcpclient.ConnectWithOptions(ctx, profile, mcpclient.ConnectOptions{
+		Store:      b.store,
+		HTTPClient: b.httpClient,
+		Timeout:    b.requestTimeout,
+	})
 	if err != nil {
 		return err
 	}
@@ -166,12 +171,19 @@ func (b *Bridge) syncUpstreamRegistrations(snap upstreamSnapshot) {
 		uri := r.URI
 		mimeType := r.MIMEType
 		b.server.AddResource(&r, func(callCtx context.Context, _ *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-			client := b.currentClient()
+			reqCtx, cancel := context.WithTimeout(callCtx, b.requestTimeout)
+			defer cancel()
+
+			client, _, err := b.ensureClient(reqCtx)
+			if err != nil {
+				return nil, err
+			}
 			if client == nil {
 				return nil, errors.New("not connected to a Polario environment")
 			}
-			text, err := client.GetSkill(callCtx, uri)
+			text, err := client.GetSkill(reqCtx, uri)
 			if err != nil {
+				b.handleUpstreamError(client, err)
 				return nil, err
 			}
 			return &mcp.ReadResourceResult{
@@ -194,28 +206,140 @@ func (b *Bridge) syncUpstreamRegistrations(snap upstreamSnapshot) {
 		p := *prompt
 		name := p.Name
 		b.server.AddPrompt(&p, func(callCtx context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
-			client := b.currentClient()
+			reqCtx, cancel := context.WithTimeout(callCtx, b.requestTimeout)
+			defer cancel()
+
+			client, _, err := b.ensureClient(reqCtx)
+			if err != nil {
+				return nil, err
+			}
 			if client == nil {
 				return nil, errors.New("not connected to a Polario environment")
 			}
-			return client.GetPrompt(callCtx, name, req.Params.Arguments)
+			res, err := client.GetPrompt(reqCtx, name, req.Params.Arguments)
+			if err != nil {
+				b.handleUpstreamError(client, err)
+				return nil, err
+			}
+			return res, nil
 		})
 		b.upstreamPromptNames = append(b.upstreamPromptNames, name)
 	}
 }
 
-func (b *Bridge) currentClient() *mcpclient.Client {
+func (b *Bridge) ensureClient(ctx context.Context) (*mcpclient.Client, string, error) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.client
-}
-
-func (b *Bridge) invokeUpstreamTool(ctx context.Context, name string, args map[string]any) *mcp.CallToolResult {
-	b.mu.Lock()
+	connected := b.connected
 	client := b.client
 	targetURL := b.targetURL
 	b.mu.Unlock()
 
+	if !connected {
+		return nil, targetURL, nil
+	}
+	if client != nil {
+		return client, targetURL, nil
+	}
+
+	b.reconnectMu.Lock()
+	defer b.reconnectMu.Unlock()
+
+	b.mu.Lock()
+	connected = b.connected
+	client = b.client
+	targetURL = b.targetURL
+	profile := b.activeProfile
+	b.mu.Unlock()
+
+	if !connected {
+		return nil, targetURL, nil
+	}
+	if client != nil {
+		return client, targetURL, nil
+	}
+
+	newClient, err := mcpclient.ConnectWithOptions(ctx, profile, mcpclient.ConnectOptions{
+		Store:      b.store,
+		HTTPClient: b.httpClient,
+		Timeout:    b.requestTimeout,
+	})
+	if err != nil {
+		if errors.Is(err, auth.ErrAuthExpired) {
+			b.disconnectUpstream(false)
+		}
+		return nil, targetURL, err
+	}
+
+	b.mu.Lock()
+	if !b.connected || b.targetURL != profile.InstanceURL || b.client != nil {
+		existing := b.client
+		currentURL := b.targetURL
+		b.mu.Unlock()
+		_ = newClient.Close()
+		return existing, currentURL, nil
+	}
+	b.client = newClient
+	b.activeProfile = newClient.TokenManager().Profile()
+	currentURL := b.targetURL
+	b.mu.Unlock()
+
+	return newClient, currentURL, nil
+}
+
+func (b *Bridge) evictBrokenClient(broken *mcpclient.Client) {
+	if broken == nil {
+		return
+	}
+	b.mu.Lock()
+	if b.client != broken {
+		b.mu.Unlock()
+		return
+	}
+	if tm := broken.TokenManager(); tm != nil {
+		b.activeProfile = tm.Profile()
+	}
+	b.client = nil
+	b.mu.Unlock()
+
+	_ = broken.Close()
+}
+
+func (b *Bridge) handleUpstreamError(client *mcpclient.Client, err error) bool {
+	if errors.Is(err, auth.ErrAuthExpired) {
+		b.disconnectUpstream(false)
+		return true
+	}
+	if shouldReconnectOnError(err) {
+		b.evictBrokenClient(client)
+	}
+	return false
+}
+
+// shouldReconnectOnError reports whether err indicates a permanently closed
+// upstream StreamableClientTransport session (with MaxRetries: -1, non-JSON-RPC
+// transport/session errors leave the SDK connection closed).
+func shouldReconnectOnError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, mcp.ErrConnectionClosed) || errors.Is(err, mcp.ErrSessionMissing) {
+		return true
+	}
+	var jerr *jsonrpc.Error
+	return !errors.As(err, &jerr)
+}
+
+func (b *Bridge) invokeUpstreamTool(ctx context.Context, name string, args map[string]any) *mcp.CallToolResult {
+	callCtx, cancel := context.WithTimeout(ctx, b.requestTimeout)
+	defer cancel()
+
+	client, targetURL, err := b.ensureClient(callCtx)
+	if err != nil {
+		if errors.Is(err, auth.ErrAuthExpired) {
+			return errorToolResult(fmt.Sprintf("Polario OAuth2 session expired for %s (%v). Call polario_oauth_start to sign in again.", targetURL, err))
+		}
+		return errorToolResult(fmt.Sprintf("Reconnect to Polario environment %s failed: %v", targetURL, err))
+	}
 	if client == nil {
 		if targetURL == "" {
 			return errorToolResult("No Polario environment is defined yet. Ask the user for their Polario environment URL and call polario_set_environment, then run polario_oauth_start.")
@@ -227,13 +351,9 @@ func (b *Bridge) invokeUpstreamTool(ctx context.Context, name string, args map[s
 		args = map[string]any{}
 	}
 
-	callCtx, cancel := context.WithTimeout(ctx, b.requestTimeout)
-	defer cancel()
-
 	res, err := client.CallTool(callCtx, name, args)
 	if err != nil {
-		if errors.Is(err, auth.ErrAuthExpired) {
-			b.disconnectUpstream(false)
+		if b.handleUpstreamError(client, err) {
 			return errorToolResult(fmt.Sprintf("Polario OAuth2 session expired for %s (%v). Call polario_oauth_start to sign in again.", targetURL, err))
 		}
 		return errorToolResult(fmt.Sprintf("Upstream Polario tool %q failed: %v", name, err))

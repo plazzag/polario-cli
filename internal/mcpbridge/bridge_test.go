@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ type mockPolarioInstance struct {
 	registeredClientID  string
 	expectedCode        string
 	expectedAccessToken string
+	onMCPRequest        func(w http.ResponseWriter, r *http.Request) bool
 }
 
 func newMockPolarioInstance(t *testing.T, name string) *mockPolarioInstance {
@@ -160,9 +162,13 @@ func newMockPolarioInstance(t *testing.T, name string) *mockPolarioInstance {
 	mux.Handle("/api/mcp", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
 		wantAuth := "Bearer " + m.expectedAccessToken
+		hook := m.onMCPRequest
 		m.mu.Unlock()
 		if r.Header.Get("Authorization") != wantAuth {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if hook != nil && hook(w, r) {
 			return
 		}
 		mcpHandler.ServeHTTP(w, r)
@@ -466,4 +472,253 @@ func mustCallTool(t *testing.T, session *mcp.ClientSession, name string, args ma
 		t.Fatalf("CallTool(%q) returned IsError: %+v", name, res)
 	}
 	return res
+}
+
+func TestBridgeManualCallbackRetryDoesNotDestroySession(t *testing.T) {
+	ctx := context.Background()
+	env := newMockPolarioInstance(t, "docker-remote")
+	store := config.NewStore(filepath.Join(t.TempDir(), "config.json"))
+
+	bridge := New(Options{
+		Store:          store,
+		RequestTimeout: 10 * time.Second,
+		LoginTimeout:   30 * time.Second,
+		NoAutoConnect:  true,
+		NoBrowser:      true,
+		Stderr:         io.Discard,
+	})
+	session := connectTestBridge(t, bridge)
+
+	mustCallTool(t, session, toolSetEnvironment, map[string]any{
+		"instanceUrl": env.server.URL,
+		"profile":     "docker-remote",
+	})
+	start := decodeToolJSON(t, mustCallTool(t, session, toolOAuthStart, nil))
+	redirectURI, state := env.setChallengeFromAuthURL(t, start["authorizationUrl"].(string))
+
+	// 1. Wrong state in pasted callbackUrl must return IsError without killing the session.
+	badCB, _ := url.Parse(redirectURI)
+	badQ := badCB.Query()
+	badQ.Set("code", env.expectedCode)
+	badQ.Set("state", "wrong-state")
+	badQ.Set("iss", env.server.URL+"/auth/connect")
+	badCB.RawQuery = badQ.Encode()
+
+	badRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      toolOAuthComplete,
+		Arguments: map[string]any{"callbackUrl": badCB.String()},
+	})
+	if err != nil || !badRes.IsError {
+		t.Fatalf("expected IsError for wrong state, got res=%+v err=%v", badRes, err)
+	}
+
+	// 2. Typo in raw code must also keep the session alive.
+	typoRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      toolOAuthComplete,
+		Arguments: map[string]any{"code": "typo-code"},
+	})
+	if err != nil || !typoRes.IsError {
+		t.Fatalf("expected IsError for typo code, got res=%+v err=%v", typoRes, err)
+	}
+
+	// polario_status must still report an active, non-finalized pendingOAuth.
+	status := decodeToolJSON(t, mustCallTool(t, session, toolStatus, nil))
+	pendingInfo, ok := status["pendingOAuth"].(map[string]any)
+	if !ok || pendingInfo["finalized"] != false {
+		t.Fatalf("expected active non-finalized pendingOAuth after recoverable mistakes, got %v", status)
+	}
+
+	// 3. Valid callbackUrl now succeeds on the very same session.
+	goodCB, _ := url.Parse(redirectURI)
+	goodQ := goodCB.Query()
+	goodQ.Set("code", env.expectedCode)
+	goodQ.Set("state", state)
+	goodQ.Set("iss", env.server.URL+"/auth/connect")
+	goodCB.RawQuery = goodQ.Encode()
+
+	comp := decodeToolJSON(t, mustCallTool(t, session, toolOAuthComplete, map[string]any{
+		"callbackUrl": goodCB.String(),
+	}))
+	if comp["status"] != "connected" || comp["environment"] != env.server.URL {
+		t.Fatalf("expected connected after retry, got %v", comp)
+	}
+}
+
+func TestBridgeExpiredPendingOAuthCleanedUp(t *testing.T) {
+	env := newMockPolarioInstance(t, "expiring")
+	store := config.NewStore(filepath.Join(t.TempDir(), "config.json"))
+
+	bridge := New(Options{
+		Store:          store,
+		RequestTimeout: 10 * time.Second,
+		LoginTimeout:   250 * time.Millisecond,
+		NoAutoConnect:  true,
+		NoBrowser:      true,
+		Stderr:         io.Discard,
+	})
+	session := connectTestBridge(t, bridge)
+
+	mustCallTool(t, session, toolSetEnvironment, map[string]any{
+		"instanceUrl": env.server.URL,
+		"profile":     "expiring",
+	})
+	mustCallTool(t, session, toolOAuthStart, nil)
+
+	time.Sleep(350 * time.Millisecond)
+
+	status := decodeToolJSON(t, mustCallTool(t, session, toolStatus, nil))
+	if _, hasPending := status["pendingOAuth"]; hasPending {
+		t.Fatalf("expected expired pendingOAuth to be cleared, got %v", status)
+	}
+}
+
+func TestBridgeManualCompleteSurvivesRequestCancel(t *testing.T) {
+	env := newMockPolarioInstance(t, "slow-connect")
+
+	// Delay upstream MCP initialize/list slightly so the tool request ctx cancels mid-connect.
+	mcpEntered := make(chan struct{}, 1)
+	releaseMCP := make(chan struct{})
+	var once sync.Once
+	env.mu.Lock()
+	env.onMCPRequest = func(_ http.ResponseWriter, _ *http.Request) bool {
+		once.Do(func() {
+			mcpEntered <- struct{}{}
+			<-releaseMCP
+		})
+		return false
+	}
+	env.mu.Unlock()
+
+	store := config.NewStore(filepath.Join(t.TempDir(), "config.json"))
+	bridge := New(Options{
+		Store:          store,
+		RequestTimeout: 10 * time.Second,
+		LoginTimeout:   30 * time.Second,
+		NoAutoConnect:  true,
+		NoBrowser:      true,
+		Stderr:         io.Discard,
+	})
+	session := connectTestBridge(t, bridge)
+
+	mustCallTool(t, session, toolSetEnvironment, map[string]any{
+		"instanceUrl": env.server.URL,
+		"profile":     "slow-connect",
+	})
+	start := decodeToolJSON(t, mustCallTool(t, session, toolOAuthStart, nil))
+	redirectURI, state := env.setChallengeFromAuthURL(t, start["authorizationUrl"].(string))
+
+	goodCB, _ := url.Parse(redirectURI)
+	goodQ := goodCB.Query()
+	goodQ.Set("code", env.expectedCode)
+	goodQ.Set("state", state)
+	goodQ.Set("iss", env.server.URL+"/auth/connect")
+	goodCB.RawQuery = goodQ.Encode()
+
+	reqCtx, reqCancel := context.WithCancel(context.Background())
+	callDone := make(chan error, 1)
+	go func() {
+		_, err := session.CallTool(reqCtx, &mcp.CallToolParams{
+			Name:      toolOAuthComplete,
+			Arguments: map[string]any{"callbackUrl": goodCB.String()},
+		})
+		callDone <- err
+	}()
+
+	select {
+	case <-mcpEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for upstream MCP connect")
+	}
+
+	// Cancel the tool-call request context while connectProfile is blocked, then unblock upstream.
+	reqCancel()
+	if callErr := <-callDone; callErr != nil && !errors.Is(callErr, context.Canceled) {
+		t.Fatalf("unexpected CallTool error after cancel: %v", callErr)
+	}
+	close(releaseMCP)
+
+	// Bridge must finish connecting in the background and become connected.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		status := decodeToolJSON(t, mustCallTool(t, session, toolStatus, nil))
+		if status["connected"] == true {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("bridge did not finish connecting after request context cancellation")
+}
+
+func TestBridgeReconnectsAfterBrokenUpstreamSession(t *testing.T) {
+	ctx := context.Background()
+	env := newMockPolarioInstance(t, "reconnect")
+	store := config.NewStore(filepath.Join(t.TempDir(), "config.json"))
+
+	if err := store.UpsertProfile(config.Profile{
+		Name:        "reconnect",
+		InstanceURL: env.server.URL,
+		Resource:    env.server.URL + "/api/mcp",
+		AccessToken: env.expectedAccessToken,
+		ExpiresAt:   time.Now().Add(1 * time.Hour).Unix(),
+		Scope:       auth.ScopeMCPTools,
+	}, true); err != nil {
+		t.Fatalf("UpsertProfile: %v", err)
+	}
+
+	bridge := New(Options{
+		Store:          store,
+		RequestTimeout: 10 * time.Second,
+		LoginTimeout:   30 * time.Second,
+		NoAutoConnect:  true,
+		NoBrowser:      true,
+		Stderr:         io.Discard,
+	})
+	session := connectTestBridge(t, bridge)
+
+	mustCallTool(t, session, toolSetEnvironment, map[string]any{"profile": "reconnect"})
+
+	// Sanity check: initial tool call succeeds.
+	mustCallTool(t, session, "list_projects", nil)
+
+	// Simulate an upstream transport failure that kills the MaxRetries: -1 SDK session.
+	var failNext atomic.Bool
+	failNext.Store(true)
+	env.mu.Lock()
+	env.onMCPRequest = func(w http.ResponseWriter, _ *http.Request) bool {
+		if failNext.Swap(false) {
+			hj, ok := w.(http.Hijacker)
+			if ok {
+				conn, _, err := hj.Hijack()
+				if err == nil {
+					_ = conn.Close()
+					return true
+				}
+			}
+			http.Error(w, "upstream crash", http.StatusBadGateway)
+			return true
+		}
+		return false
+	}
+	env.mu.Unlock()
+
+	// First call hits the dropped connection and evicts the dead client.
+	failedRes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "list_projects"})
+	if err != nil {
+		t.Fatalf("unexpected transport error on MCP bridge: %v", err)
+	}
+	if !failedRes.IsError {
+		t.Fatalf("expected IsError on dropped upstream connection, got %+v", failedRes)
+	}
+
+	// Next call must transparently reconnect and succeed.
+	recovered := mustCallTool(t, session, "list_projects", nil)
+	if sc, ok := recovered.StructuredContent.(map[string]any); !ok || sc["instance"] != "reconnect" {
+		t.Fatalf("recovered list_projects StructuredContent = %#v, want instance=reconnect", recovered.StructuredContent)
+	}
+
+	// Also verify skill read succeeds after recovery.
+	skillRes := decodeToolJSON(t, mustCallTool(t, session, toolMCPSkills, map[string]any{"name": "event-bootstrap"}))
+	if !strings.Contains(skillRes["content"].(string), "Bootstrap for reconnect") {
+		t.Fatalf("unexpected skill content after reconnect: %v", skillRes)
+	}
 }

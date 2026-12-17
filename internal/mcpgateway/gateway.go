@@ -213,6 +213,27 @@ func New(opts Options) (*Gateway, error) {
 	return g, nil
 }
 
+var errUpstreamPolicyBlocked = errors.New("upstream request blocked by instance policy")
+
+type policyRoundTripper struct {
+	base   http.RoundTripper
+	policy *InstancePolicy
+}
+
+func (p *policyRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req == nil || req.URL == nil {
+		return nil, fmt.Errorf("%w: missing request URL", errUpstreamPolicyBlocked)
+	}
+	if err := p.policy.ValidateUpstreamEndpoint(req.URL.String()); err != nil {
+		return nil, fmt.Errorf("%w: %w", errUpstreamPolicyBlocked, err)
+	}
+	base := p.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(req)
+}
+
 func newGatewayHTTPClient(base *http.Client, timeout time.Duration, policy *InstancePolicy) *http.Client {
 	var client http.Client
 	if base != nil {
@@ -233,10 +254,15 @@ func newGatewayHTTPClient(base *http.Client, timeout time.Duration, policy *Inst
 		}
 	}
 
+	client.Transport = &policyRoundTripper{
+		base:   client.Transport,
+		policy: policy,
+	}
+
 	prevCheckRedirect := client.CheckRedirect
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if err := policy.ValidateUpstreamEndpoint(req.URL.String()); err != nil {
-			return fmt.Errorf("blocked upstream redirect: %w", err)
+			return fmt.Errorf("blocked upstream redirect: %w: %w", errUpstreamPolicyBlocked, err)
 		}
 		if prevCheckRedirect != nil {
 			return prevCheckRedirect(req, via)

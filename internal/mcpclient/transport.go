@@ -26,12 +26,13 @@ const (
 // TokenManager manages OAuth 2.1 access tokens and serializes rotating refresh
 // token exchanges so a refresh token is never replayed concurrently.
 type TokenManager struct {
-	mu         sync.Mutex
-	store      *config.Store
-	onRefresh  func(config.Profile) error
-	profile    config.Profile
-	httpClient *http.Client
-	now        func() time.Time
+	mu             sync.Mutex
+	store          *config.Store
+	onRefresh      func(config.Profile) error
+	profile        config.Profile
+	httpClient     *http.Client
+	now            func() time.Time
+	minProactiveAt int64
 }
 
 // NewTokenManager constructs a TokenManager for the given profile and config store.
@@ -70,6 +71,32 @@ func (tm *TokenManager) refreshAfter401(ctx context.Context, failedToken string)
 	return tm.accessToken(ctx, true, failedToken)
 }
 
+func (tm *TokenManager) canReuseAccessToken(now time.Time) bool {
+	if tm.profile.AccessToken == "" {
+		return false
+	}
+	// ExpiresAt <= 0 means the authorization server omitted expires_in; treat
+	// the token as usable until a 401 response triggers refreshAfter401.
+	if tm.profile.ExpiresAt <= 0 {
+		return true
+	}
+	nowUnix := now.Unix()
+	if nowUnix >= tm.profile.ExpiresAt {
+		return false
+	}
+	// Without a refresh token we cannot proactively refresh, so keep using the
+	// access token until it actually expires.
+	if strings.TrimSpace(tm.profile.RefreshToken) == "" {
+		return true
+	}
+	// Avoid refreshing on every request when the server issues a short-lived
+	// access token (TTL <= refreshSkewSeconds).
+	if tm.minProactiveAt > 0 && nowUnix < tm.minProactiveAt {
+		return true
+	}
+	return nowUnix < tm.profile.ExpiresAt-refreshSkewSeconds
+}
+
 func (tm *TokenManager) accessToken(ctx context.Context, forceRefresh bool, failedToken string) (string, error) {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
@@ -78,11 +105,12 @@ func (tm *TokenManager) accessToken(ctx context.Context, forceRefresh bool, fail
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	now := nowFn()
 
-	if failedToken != "" && tm.profile.AccessToken != "" && tm.profile.AccessToken != failedToken && nowFn().Unix() < tm.profile.ExpiresAt-refreshSkewSeconds {
+	if failedToken != "" && tm.profile.AccessToken != "" && tm.profile.AccessToken != failedToken && tm.canReuseAccessToken(now) {
 		return tm.profile.AccessToken, nil
 	}
-	if !forceRefresh && tm.profile.AccessToken != "" && nowFn().Unix() < tm.profile.ExpiresAt-refreshSkewSeconds {
+	if !forceRefresh && tm.canReuseAccessToken(now) {
 		return tm.profile.AccessToken, nil
 	}
 
@@ -97,6 +125,7 @@ func (tm *TokenManager) accessToken(ctx context.Context, forceRefresh bool, fail
 		tm.profile.ClientID,
 		tm.profile.Resource,
 		tm.profile.RefreshToken,
+		tm.profile.Scope,
 	)
 	if err != nil {
 		return "", err
@@ -113,6 +142,16 @@ func (tm *TokenManager) accessToken(ctx context.Context, forceRefresh bool, fail
 	}
 
 	tm.profile = updated
+	tm.minProactiveAt = 0
+	if updated.ExpiresAt > 0 {
+		if ttl := updated.ExpiresAt - nowFn().Unix(); ttl > 0 && ttl <= refreshSkewSeconds {
+			half := ttl / 2
+			if half < 1 {
+				half = 1
+			}
+			tm.minProactiveAt = nowFn().Unix() + half
+		}
+	}
 
 	if tm.onRefresh != nil {
 		if err := tm.onRefresh(tm.profile); err != nil {

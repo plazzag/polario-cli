@@ -218,22 +218,48 @@ func (g *Gateway) handleRevoke(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Authenticate client when credentials are supplied (RFC 7009 §2.1).
-	if r.Header.Get("Authorization") != "" || strings.TrimSpace(r.FormValue("client_id")) != "" {
-		if _, ok := g.authenticateDownstreamClient(w, r); !ok {
+	var (
+		authedClient  DownstreamClient
+		hasClientAuth = r.Header.Get("Authorization") != "" ||
+			strings.TrimSpace(r.FormValue("client_id")) != "" ||
+			r.FormValue("client_secret") != ""
+	)
+	if hasClientAuth {
+		var ok bool
+		authedClient, ok = g.authenticateDownstreamClient(w, r)
+		if !ok {
 			return
 		}
 	}
 
 	token := strings.TrimSpace(r.FormValue("token"))
 	if token != "" {
-		grantID, revoked, err := g.store.RevokeByToken(token)
-		if err != nil {
-			g.logger.Error("revoke token persistence failed", "err", err)
-			writeOAuthJSONError(w, http.StatusInternalServerError, "server_error", "failed to revoke token")
-			return
-		}
-		if revoked {
-			g.evictGrantRuntime(grantID)
+		grant, found := g.store.FindGrantByToken(token)
+		if found {
+			owner, ownerExists := g.store.GetClient(grant.DownstreamClientID)
+			isConfidential := ownerExists && owner.TokenEndpointAuthMethod != auth.TokenEndpointAuthNone
+			if isConfidential && !hasClientAuth {
+				if owner.TokenEndpointAuthMethod == auth.TokenEndpointAuthBasic {
+					w.Header().Set("WWW-Authenticate", `Basic realm="polario-mcp-gateway"`)
+				}
+				writeOAuthJSONError(w, http.StatusUnauthorized, "invalid_client", "client authentication required to revoke token")
+				return
+			}
+			if !hasClientAuth || authedClient.ClientID == grant.DownstreamClientID {
+				expectedClientID := ""
+				if hasClientAuth {
+					expectedClientID = authedClient.ClientID
+				}
+				grantID, revoked, err := g.store.RevokeByTokenForClient(token, expectedClientID)
+				if err != nil {
+					g.logger.Error("revoke token persistence failed", "err", err)
+					writeOAuthJSONError(w, http.StatusInternalServerError, "server_error", "failed to revoke token")
+					return
+				}
+				if revoked {
+					g.evictGrantRuntime(grantID)
+				}
+			}
 		}
 	}
 

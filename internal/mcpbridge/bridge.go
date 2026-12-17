@@ -131,6 +131,8 @@ type Bridge struct {
 	upstreamToolNames    []string
 	upstreamResourceURIs []string
 	upstreamPromptNames  []string
+
+	reconnectMu sync.Mutex
 }
 
 // New constructs a Bridge with all built-in environment, OAuth2, and universal

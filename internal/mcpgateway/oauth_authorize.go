@@ -3,6 +3,7 @@ package mcpgateway
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -185,6 +186,11 @@ func (g *Gateway) handleAuthorizePost(w http.ResponseWriter, r *http.Request) {
 
 	discovery, err := auth.Discover(opCtx, g.httpClient, normalizedURL)
 	if err != nil {
+		if errors.Is(err, errUpstreamPolicyBlocked) {
+			g.logger.Warn("upstream OAuth discovery rejected by policy", "instance_url", normalizedURL, "err", err)
+			renderRetry(fmt.Sprintf("OAuth metadata returned by %s was rejected by gateway security policy.", normalizedURL))
+			return
+		}
 		g.logger.Warn("upstream OAuth discovery failed", "instance_url", normalizedURL, "err", err)
 		renderRetry(fmt.Sprintf("Could not discover OAuth metadata for %s. Verify the URL and ensure the Polario instance is reachable.", normalizedURL))
 		return

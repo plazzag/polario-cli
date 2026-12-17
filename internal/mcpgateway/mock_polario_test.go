@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/plazzag/polario-cli/internal/auth"
 )
@@ -30,6 +31,8 @@ type mockPolarioInstance struct {
 	tokenVersion              int
 	expireRefresh             bool
 	failMCPOnce               bool
+	failMCPStatus             int
+	failNextToolJSONRPC       bool
 	failNextCodeInvalidClient bool
 }
 
@@ -61,6 +64,15 @@ func newMockPolarioInstance(t *testing.T, name string) *mockPolarioInstance {
 		Description: "List Polario projects on " + name,
 		InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
 	}, func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		m.mu.Lock()
+		failJSONRPC := m.failNextToolJSONRPC
+		if failJSONRPC {
+			m.failNextToolJSONRPC = false
+		}
+		m.mu.Unlock()
+		if failJSONRPC {
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "invalid parameters"}
+		}
 		payload := map[string]any{"instance": name, "projects": []string{name + "-proj-1"}}
 		raw, _ := json.Marshal(payload)
 		return &mcp.CallToolResult{
@@ -109,13 +121,18 @@ func newMockPolarioInstance(t *testing.T, name string) *mockPolarioInstance {
 		}
 		m.mu.Lock()
 		failOnce := m.failMCPOnce
+		failStatus := m.failMCPStatus
 		if failOnce {
 			m.failMCPOnce = false
+			m.failMCPStatus = 0
 		}
 		ok := m.validAccessTokens[tok]
 		m.mu.Unlock()
 		if failOnce {
-			http.Error(w, "upstream transient failure", http.StatusBadGateway)
+			if failStatus == 0 {
+				failStatus = http.StatusBadGateway
+			}
+			http.Error(w, "upstream transient failure", failStatus)
 			return
 		}
 		if !ok {
@@ -158,6 +175,20 @@ func (m *mockPolarioInstance) setFailMCPOnce(v bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.failMCPOnce = v
+	m.failMCPStatus = http.StatusBadGateway
+}
+
+func (m *mockPolarioInstance) setFailMCPOnceStatus(status int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.failMCPOnce = true
+	m.failMCPStatus = status
+}
+
+func (m *mockPolarioInstance) setFailNextToolJSONRPC(v bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.failNextToolJSONRPC = v
 }
 
 func (m *mockPolarioInstance) setFailNextCodeInvalidClient(v bool) {

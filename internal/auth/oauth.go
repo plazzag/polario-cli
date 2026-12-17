@@ -41,7 +41,7 @@ func Login(ctx context.Context, httpClient *http.Client, instanceURL string, opt
 }
 
 // Refresh exchanges a rotating refresh token for a new access and refresh token pair.
-func Refresh(ctx context.Context, httpClient *http.Client, tokenEndpoint, clientID, resource, refreshToken string) (TokenResult, error) {
+func Refresh(ctx context.Context, httpClient *http.Client, tokenEndpoint, clientID, resource, refreshToken, scope string) (TokenResult, error) {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
 	}
@@ -59,8 +59,14 @@ func Refresh(ctx context.Context, httpClient *http.Client, tokenEndpoint, client
 		"grant_type":    {GrantTypeRefreshToken},
 		"client_id":     {clientID},
 		"refresh_token": {refreshToken},
-		"resource":      {resource},
-		"scope":         {ScopeMCPTools},
+	}
+	if res := strings.TrimSpace(resource); res != "" {
+		form.Set("resource", res)
+	}
+	if sc := strings.TrimSpace(scope); sc != "" {
+		form.Set("scope", sc)
+	} else {
+		form.Set("scope", ScopeMCPTools)
 	}
 
 	return doTokenRequest(ctx, httpClient, tokenEndpoint, form, true)
@@ -87,7 +93,9 @@ func ExchangeCode(ctx context.Context, httpClient *http.Client, tokenEndpoint, c
 		"code":          {code},
 		"redirect_uri":  {redirectURI},
 		"code_verifier": {codeVerifier},
-		"resource":      {resource},
+	}
+	if res := strings.TrimSpace(resource); res != "" {
+		form.Set("resource", res)
 	}
 
 	return doTokenRequest(ctx, httpClient, tokenEndpoint, form, false)
@@ -220,9 +228,14 @@ func doTokenRequest(ctx context.Context, httpClient *http.Client, tokenEndpoint 
 		return TokenResult{}, fmt.Errorf("token response missing access_token")
 	}
 
+	var expiresAt int64
+	if tokResp.ExpiresIn > 0 {
+		expiresAt = time.Now().Unix() + tokResp.ExpiresIn
+	}
+
 	return TokenResult{
 		AccessToken:  tokResp.AccessToken,
-		ExpiresAt:    time.Now().Unix() + tokResp.ExpiresIn,
+		ExpiresAt:    expiresAt,
 		RefreshToken: tokResp.RefreshToken,
 		Scope:        tokResp.Scope,
 	}, nil

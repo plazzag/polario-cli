@@ -318,3 +318,62 @@ func TestGatewayServeGracefulShutdownStoreRollbackAndSSRF(t *testing.T) {
 		}
 	})
 }
+
+func TestGatewayJSONRPCErrorDoesNotEvictHealthyRuntime(t *testing.T) {
+	t.Parallel()
+	polario := newMockPolarioInstance(t, "jsonrpc-err")
+	gw, gwSrv := startTestGateway(t, func(baseURL string) Options {
+		return Options{PublicURL: baseURL, Stderr: io.Discard}
+	})
+
+	tok := runBrowserOAuthFlow(t, gwSrv.URL, polario.server.URL, auth.TokenEndpointAuthNone)
+	sess := connectTestMCPClient(t, gwSrv.URL+"/mcp", tok.AccessToken)
+
+	grant, ok := gw.store.FindGrantByAccessToken(tok.AccessToken)
+	if !ok {
+		t.Fatal("expected grant in store")
+	}
+
+	gw.runtimeMu.Lock()
+	rtBefore := gw.runtimes[grant.ID]
+	gw.runtimeMu.Unlock()
+	if rtBefore == nil {
+		t.Fatal("expected cached runtime after connect")
+	}
+
+	// Trigger a normal JSON-RPC error (-32602 Invalid params) on an upstream tool.
+	polario.setFailNextToolJSONRPC(true)
+	res, err := sess.CallTool(context.Background(), &mcp.CallToolParams{Name: "list_projects"})
+	if err != nil {
+		t.Fatalf("CallTool returned unexpected transport error: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("expected IsError=true from JSON-RPC tool error, got %+v", res)
+	}
+
+	// Healthy runtime must NOT have been evicted or closed on a JSON-RPC error.
+	gw.runtimeMu.Lock()
+	rtAfterJSONRPC := gw.runtimes[grant.ID]
+	gw.runtimeMu.Unlock()
+	if rtAfterJSONRPC != rtBefore {
+		t.Fatalf("expected healthy runtime to remain cached after JSON-RPC error (before=%p, after=%p)", rtBefore, rtAfterJSONRPC)
+	}
+
+	// A non-transient plain-text HTTP 404 calls c.fail(err) in the SDK and MUST evict so the next call recovers.
+	polario.setFailMCPOnceStatus(http.StatusNotFound)
+	res404, err := sess.CallTool(context.Background(), &mcp.CallToolParams{Name: "list_projects"})
+	if err == nil && (res404 == nil || !res404.IsError) {
+		t.Fatalf("expected CallTool to fail on upstream 404, got %+v", res404)
+	}
+	gw.runtimeMu.Lock()
+	rtAfter404 := gw.runtimes[grant.ID]
+	gw.runtimeMu.Unlock()
+	if rtAfter404 != nil {
+		t.Fatalf("expected broken runtime to be evicted after upstream plain-text 404")
+	}
+
+	resRecovered, err := sess.CallTool(context.Background(), &mcp.CallToolParams{Name: "list_projects"})
+	if err != nil || resRecovered.IsError {
+		t.Fatalf("expected recovery after eviction, err=%v res=%+v", err, resRecovered)
+	}
+}

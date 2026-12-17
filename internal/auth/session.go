@@ -137,10 +137,29 @@ func StartLogin(ctx context.Context, httpClient *http.Client, instanceURL string
 			return
 		}
 
+		if _, ok, doneErr := session.completedResult(); ok {
+			if doneErr != nil {
+				writeCallbackHTML(w, http.StatusBadRequest, "Authentication Failed", doneErr.Error())
+			} else {
+				writeCallbackHTML(w, http.StatusOK, "Authentication Successful", "Authentication is already complete. You may close this window.")
+			}
+			return
+		}
+
 		code, cbErr := session.validateCallbackQuery(r.URL.Query(), true)
 		if cbErr != nil {
 			writeCallbackHTML(w, http.StatusBadRequest, "Authentication Failed", cbErr.Error())
 			session.deliver(callbackResult{err: cbErr})
+			return
+		}
+
+		// Perform the PKCE token exchange before reporting success to the browser
+		// so failed exchanges do not display a misleading "Authentication Successful" page.
+		// closeOnComplete is false here to avoid deadlocking http.Server.Shutdown inside
+		// the active handler; Wait() / Close() shuts the listener down once it wakes up.
+		if _, exErr := session.exchangeCode(session.ctx, code, false, true); exErr != nil {
+			writeCallbackHTML(w, http.StatusBadGateway, "Authentication Failed", exErr.Error())
+			session.deliver(callbackResult{err: exErr})
 			return
 		}
 
@@ -238,6 +257,7 @@ func (s *LoginSession) Wait(ctx context.Context) (TokenResult, error) {
 	}
 
 	if tok, ok, err := s.completedResult(); ok {
+		s.Close()
 		return tok, err
 	}
 
@@ -246,21 +266,28 @@ func (s *LoginSession) Wait(ctx context.Context) (TokenResult, error) {
 	case cb = <-s.resultCh:
 	case <-ctx.Done():
 		if tok, ok, err := s.completedResult(); ok {
+			s.Close()
 			return tok, err
 		}
 		return TokenResult{}, fmt.Errorf("waiting for OAuth callback: %w", ctx.Err())
 	case <-s.ctx.Done():
 		if tok, ok, err := s.completedResult(); ok {
+			s.Close()
 			return tok, err
 		}
 		return TokenResult{}, fmt.Errorf("waiting for OAuth callback: %w", s.ctx.Err())
 	}
 
-	if cb.err != nil {
-		return s.finish(TokenResult{}, cb.err)
+	if tok, ok, err := s.completedResult(); ok {
+		s.Close()
+		return tok, err
 	}
 
-	return s.exchangeCode(ctx, cb.code)
+	if cb.err != nil {
+		return s.finish(TokenResult{}, cb.err, true)
+	}
+
+	return s.exchangeCode(ctx, cb.code, true, true)
 }
 
 // CompleteWithCallback completes the OAuth 2.1 login using either a full redirect
@@ -272,7 +299,11 @@ func (s *LoginSession) CompleteWithCallback(ctx context.Context, callbackURLOrCo
 	}
 
 	if tok, ok, err := s.completedResult(); ok {
+		s.Close()
 		return tok, err
+	}
+	if err := s.ctx.Err(); err != nil {
+		return TokenResult{}, fmt.Errorf("OAuth login session expired or canceled: %w", err)
 	}
 
 	trimmed := strings.TrimSpace(callbackURLOrCode)
@@ -305,7 +336,9 @@ func (s *LoginSession) CompleteWithCallback(ctx context.Context, callbackURLOrCo
 		code = trimmed
 	}
 
-	return s.exchangeCode(ctx, code)
+	// On manual completion, keep the session alive if the token exchange fails
+	// (e.g. typo in a pasted code) so the user can retry without restarting OAuth.
+	return s.exchangeCode(ctx, code, true, false)
 }
 
 func (s *LoginSession) completedResult() (TokenResult, bool, error) {
@@ -317,20 +350,23 @@ func (s *LoginSession) completedResult() (TokenResult, bool, error) {
 	return s.token, true, s.finalErr
 }
 
-func (s *LoginSession) exchangeCode(ctx context.Context, code string) (TokenResult, error) {
+func (s *LoginSession) exchangeCode(ctx context.Context, code string, closeOnComplete, finalizeOnError bool) (TokenResult, error) {
 	s.exchangeMu.Lock()
 	defer s.exchangeMu.Unlock()
 
 	if tok, ok, err := s.completedResult(); ok {
+		if closeOnComplete {
+			s.Close()
+		}
 		return tok, err
 	}
 
-	exchangeCtx := s.ctx
+	baseCtx := s.ctx
 	if ctx != nil && ctx.Err() == nil {
-		var cancel context.CancelFunc
-		exchangeCtx, cancel = context.WithTimeout(ctx, defaultHTTPTimeout)
-		defer cancel()
+		baseCtx = ctx
 	}
+	exchangeCtx, cancel := context.WithTimeout(baseCtx, defaultHTTPTimeout)
+	defer cancel()
 
 	tok, err := ExchangeCode(
 		exchangeCtx,
@@ -342,10 +378,13 @@ func (s *LoginSession) exchangeCode(ctx context.Context, code string) (TokenResu
 		s.codeVerifier,
 		s.Discovery.Resource,
 	)
-	return s.finish(tok, err)
+	if err != nil && !finalizeOnError {
+		return TokenResult{}, err
+	}
+	return s.finish(tok, err, closeOnComplete)
 }
 
-func (s *LoginSession) finish(tok TokenResult, err error) (TokenResult, error) {
+func (s *LoginSession) finish(tok TokenResult, err error, closeServer bool) (TokenResult, error) {
 	s.mu.Lock()
 	if !s.completed {
 		s.completed = true
@@ -355,7 +394,9 @@ func (s *LoginSession) finish(tok TokenResult, err error) (TokenResult, error) {
 	outTok, outErr := s.token, s.finalErr
 	s.mu.Unlock()
 
-	s.Close()
+	if closeServer {
+		s.Close()
+	}
 	return outTok, outErr
 }
 

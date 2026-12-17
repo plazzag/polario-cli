@@ -524,7 +524,7 @@ func TestRefreshRotationAndInvalidGrant(t *testing.T) {
 
 	tokenEndpoint := mock.server.URL + "/auth/connect/token"
 
-	rotated, err := Refresh(context.Background(), mock.server.Client(), tokenEndpoint, mock.registeredClientID, mock.resource(), "refresh-token-v1")
+	rotated, err := Refresh(context.Background(), mock.server.Client(), tokenEndpoint, mock.registeredClientID, mock.resource(), "refresh-token-v1", ScopeMCPTools)
 	if err != nil {
 		t.Fatalf("Refresh() error = %v", err)
 	}
@@ -539,7 +539,7 @@ func TestRefreshRotationAndInvalidGrant(t *testing.T) {
 	}
 
 	// Replaying the old refresh token returns invalid_grant -> ErrAuthExpired.
-	_, err = Refresh(context.Background(), mock.server.Client(), tokenEndpoint, mock.registeredClientID, mock.resource(), "refresh-token-v1")
+	_, err = Refresh(context.Background(), mock.server.Client(), tokenEndpoint, mock.registeredClientID, mock.resource(), "refresh-token-v1", ScopeMCPTools)
 	if !errors.Is(err, ErrAuthExpired) {
 		t.Fatalf("expected ErrAuthExpired on invalid_grant, got %v", err)
 	}
@@ -552,7 +552,7 @@ func TestRefreshHTTP401WrapsErrAuthExpired(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	_, err := Refresh(context.Background(), srv.Client(), srv.URL, "client-1", "https://example.com/api/mcp", "tok-1")
+	_, err := Refresh(context.Background(), srv.Client(), srv.URL, "client-1", "https://example.com/api/mcp", "tok-1", "")
 	if !errors.Is(err, ErrAuthExpired) {
 		t.Fatalf("expected ErrAuthExpired on HTTP 401 refresh, got %v", err)
 	}
@@ -706,5 +706,150 @@ func TestStartLoginAndCompleteWithCallbackURL(t *testing.T) {
 	}
 	if tok2.AccessToken != tok.AccessToken {
 		t.Errorf("cached AccessToken = %q, want %q", tok2.AccessToken, tok.AccessToken)
+	}
+}
+
+func TestCompleteWithCallbackRetriesAfterBadCode(t *testing.T) {
+	t.Parallel()
+	mock := newMockOAuthServer(t)
+
+	session, err := StartLogin(context.Background(), mock.server.Client(), mock.server.URL, LoginOptions{
+		NoBrowser: true,
+		Timeout:   10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("StartLogin() error = %v", err)
+	}
+	defer session.Close()
+
+	u, err := url.Parse(session.AuthorizationURL)
+	if err != nil {
+		t.Fatalf("parse AuthorizationURL: %v", err)
+	}
+	q := u.Query()
+	mock.setExpectedChallenge(q.Get("code_challenge"))
+
+	// Typo in pasted raw code returns invalid_grant without killing the session.
+	if _, err := session.CompleteWithCallback(context.Background(), "typo-code"); err == nil {
+		t.Fatal("expected error for typo raw code, got nil")
+	}
+
+	// Retrying with the valid pasted callback URL must still succeed.
+	goodCB, _ := url.Parse(session.RedirectURI)
+	goodQ := goodCB.Query()
+	goodQ.Set("code", mock.expectedCode)
+	goodQ.Set("state", q.Get("state"))
+	goodQ.Set("iss", mock.issuer())
+	goodCB.RawQuery = goodQ.Encode()
+
+	tok, err := session.CompleteWithCallback(context.Background(), goodCB.String())
+	if err != nil {
+		t.Fatalf("retry CompleteWithCallback() error = %v", err)
+	}
+	if tok.AccessToken != "access-token-initial" {
+		t.Errorf("AccessToken = %q, want %q", tok.AccessToken, "access-token-initial")
+	}
+}
+
+func TestCallbackReturnsErrorHTMLWhenTokenExchangeFails(t *testing.T) {
+	t.Parallel()
+	mock := newMockOAuthServer(t)
+
+	statusCh := make(chan int, 1)
+	bodyCh := make(chan string, 1)
+
+	_, _, _, err := Login(context.Background(), mock.server.Client(), mock.server.URL, LoginOptions{
+		NoBrowser: true,
+		Timeout:   5 * time.Second,
+		OnAuthURL: func(rawAuthURL string) {
+			u, _ := url.Parse(rawAuthURL)
+			// Intentionally do NOT set expectedChallenge so /token rejects with invalid_grant.
+			cbURL, _ := url.Parse(u.Query().Get("redirect_uri"))
+			q := cbURL.Query()
+			q.Set("code", mock.expectedCode)
+			q.Set("state", u.Query().Get("state"))
+			q.Set("iss", mock.issuer())
+			cbURL.RawQuery = q.Encode()
+
+			go func() {
+				resp, reqErr := http.Get(cbURL.String())
+				if reqErr != nil {
+					return
+				}
+				defer func() { _ = resp.Body.Close() }()
+				raw, _ := io.ReadAll(resp.Body)
+				statusCh <- resp.StatusCode
+				bodyCh <- string(raw)
+			}()
+		},
+	})
+	if err == nil {
+		t.Fatal("expected token exchange failure, got nil")
+	}
+	if status := <-statusCh; status != http.StatusBadGateway {
+		t.Errorf("callback HTTP status = %d, want 502", status)
+	}
+	body := <-bodyCh
+	if !strings.Contains(body, "Authentication Failed") || strings.Contains(body, "Authentication Successful") {
+		t.Errorf("callback HTML should report failure, got: %s", body)
+	}
+}
+
+func TestRefreshAndExchangeOmitEmptyResourceAndPreserveScope(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu              sync.Mutex
+		seenRefreshForm url.Values
+		seenCodeForm    url.Values
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		switch r.Form.Get("grant_type") {
+		case GrantTypeRefreshToken:
+			seenRefreshForm = r.Form
+		case GrantTypeAuthorizationCode:
+			seenCodeForm = r.Form
+		}
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		// Omit expires_in to verify ExpiresAt stays 0 instead of time.Now().Unix().
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "tok-no-expiry",
+			"scope":        "mcp:tools custom:read",
+			"token_type":   "Bearer",
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	tok, err := Refresh(context.Background(), srv.Client(), srv.URL, "cid", "", "rt-1", "mcp:tools custom:read")
+	if err != nil {
+		t.Fatalf("Refresh() error = %v", err)
+	}
+	if tok.ExpiresAt != 0 {
+		t.Errorf("ExpiresAt = %d, want 0 when expires_in is omitted", tok.ExpiresAt)
+	}
+	if _, hasResource := seenRefreshForm["resource"]; hasResource {
+		t.Errorf("Refresh sent empty resource param: %v", seenRefreshForm)
+	}
+	if got := seenRefreshForm.Get("scope"); got != "mcp:tools custom:read" {
+		t.Errorf("Refresh scope = %q, want %q", got, "mcp:tools custom:read")
+	}
+
+	tok2, err := ExchangeCode(context.Background(), srv.Client(), srv.URL, "cid", "code-1", "http://127.0.0.1/cb", "ver", "")
+	if err != nil {
+		t.Fatalf("ExchangeCode() error = %v", err)
+	}
+	if tok2.ExpiresAt != 0 {
+		t.Errorf("ExchangeCode ExpiresAt = %d, want 0 when expires_in is omitted", tok2.ExpiresAt)
+	}
+	if _, hasResource := seenCodeForm["resource"]; hasResource {
+		t.Errorf("ExchangeCode sent empty resource param: %v", seenCodeForm)
 	}
 }

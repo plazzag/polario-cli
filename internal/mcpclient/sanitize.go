@@ -1,25 +1,34 @@
 package mcpclient
 
 import (
+	"bytes"
 	"encoding/json"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// SanitizeTool clones t and guarantees its InputSchema (and OutputSchema if
-// present) are valid JSON object schemas so mcp.Server.AddTool never panics on
-// unexpected upstream schema shapes.
+// SanitizeTool clones t and ensures InputSchema is a valid JSON object schema
+// and OutputSchema (if present) is valid JSON so mcp.Server.AddTool never
+// panics on unexpected upstream schema shapes.
 func SanitizeTool(t *mcp.Tool) *mcp.Tool {
 	cloned := *t
 	cloned.InputSchema = ensureObjectSchema(t.InputSchema)
 	if t.OutputSchema != nil {
-		if _, err := json.Marshal(t.OutputSchema); err != nil {
-			cloned.OutputSchema = nil
-		} else {
-			cloned.OutputSchema = ensureObjectSchema(t.OutputSchema)
-		}
+		cloned.OutputSchema = sanitizeOutputSchema(t.OutputSchema)
 	}
 	return &cloned
+}
+
+func sanitizeOutputSchema(schema any) any {
+	raw, err := json.Marshal(schema)
+	if err != nil {
+		return nil
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	return json.RawMessage(trimmed)
 }
 
 func ensureObjectSchema(schema any) any {

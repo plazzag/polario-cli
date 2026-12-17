@@ -1,8 +1,10 @@
 package mcpgateway
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -176,5 +178,102 @@ func TestGatewayPKCEMismatchRejected(t *testing.T) {
 	_ = tokResp.Body.Close()
 	if tokResp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "invalid_grant") {
 		t.Fatalf("PKCE mismatch status=%d body=%s", tokResp.StatusCode, body)
+	}
+}
+
+func TestGatewayDiscoveryAuthorizationServerSSRFBlocked(t *testing.T) {
+	t.Parallel()
+
+	var targetHits int
+	blockedTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits++
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"issuer":                           "http://blocked",
+			"authorization_endpoint":           "http://blocked/authorize",
+			"token_endpoint":                   "http://blocked/token",
+			"registration_endpoint":            "http://blocked/register",
+			"code_challenge_methods_supported": []string{auth.CodeChallengeMethodS256},
+			"scopes_supported":                 []string{auth.ScopeMCPTools},
+		})
+	}))
+	t.Cleanup(blockedTarget.Close)
+
+	var evilSrv *httptest.Server
+	evilSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/.well-known/oauth-protected-resource/api/mcp" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"resource":              evilSrv.URL + "/api/mcp",
+				"authorization_servers": []string{blockedTarget.URL + "/auth/connect"},
+				"scopes_supported":      []string{auth.ScopeMCPTools},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(evilSrv.Close)
+
+	_, gwSrv := startTestGateway(t, func(baseURL string) Options {
+		return Options{
+			PublicURL:        baseURL,
+			AllowedInstances: []string{evilSrv.URL},
+			Stderr:           io.Discard,
+		}
+	})
+
+	const redirectURI = "https://librechat.example.com/cb"
+	cid, _ := registerTestClient(t, gwSrv.URL, redirectURI, auth.TokenEndpointAuthNone)
+	verifier, _ := auth.GenerateCodeVerifier()
+	txnID, cookies := startAuthorizeForm(t, gwSrv.URL, cid, redirectURI, auth.CodeChallengeS256(verifier), "s-ssrf-as")
+
+	form := url.Values{"txn": {txnID}, "instance_url": {evilSrv.URL}, "decision": {"allow"}}
+	req, _ := http.NewRequest(http.MethodPost, gwSrv.URL+"/authorize", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	resp, err := newNoRedirectClient().Do(req)
+	if err != nil {
+		t.Fatalf("POST /authorize: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("POST /authorize status = %d, want 400", resp.StatusCode)
+	}
+	if targetHits != 0 {
+		t.Fatalf("SSRF target received %d outbound discovery requests, want 0", targetHits)
+	}
+}
+
+func TestInstancePolicyPathPrefixedExactURL(t *testing.T) {
+	t.Parallel()
+
+	policy, err := ParseInstancePolicy([]string{"https://polario.example.com/tenant-a"})
+	if err != nil {
+		t.Fatalf("ParseInstancePolicy: %v", err)
+	}
+	if !policy.Allowed("https://polario.example.com/tenant-a") {
+		t.Fatal("expected exact path-prefixed instance URL to be allowed")
+	}
+	if policy.Allowed("https://polario.example.com/tenant-b") {
+		t.Fatal("expected sibling path-prefixed instance URL to be rejected")
+	}
+
+	discovery := auth.DiscoveryResult{
+		AuthorizationEndpoint: "https://polario.example.com/tenant-a/auth/connect/authorize",
+		TokenEndpoint:         "https://polario.example.com/tenant-a/auth/connect/token",
+		RegistrationEndpoint:  "https://polario.example.com/tenant-a/auth/connect/register",
+		Resource:              "https://polario.example.com/tenant-a/api/mcp",
+	}
+	if err := policy.ValidateDiscovery(discovery); err != nil {
+		t.Fatalf("ValidateDiscovery failed for path-prefixed exact URL rule: %v", err)
+	}
+	if err := policy.ValidateUpstreamEndpoint("https://polario.example.com/.well-known/oauth-authorization-server/tenant-a/auth/connect"); err != nil {
+		t.Fatalf("ValidateUpstreamEndpoint failed for RFC 8414 well-known URL: %v", err)
+	}
+	if err := policy.ValidateUpstreamEndpoint("https://other.example.com/tenant-a/auth/connect/token"); err == nil {
+		t.Fatal("expected different origin to be rejected by ValidateUpstreamEndpoint")
 	}
 }
