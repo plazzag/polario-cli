@@ -196,6 +196,8 @@ Das CLI unterstützt native Massendatenverarbeitung für große Datenmengen (z. 
   internal/config/             # URL-Normalisierung & Profil-/Token-Store (0600, atomic)
   internal/auth/               # OAuth 2.1 Discovery, DCR, PKCE, Loopback-Server, Browser-Open, Refresh
   internal/mcpclient/          # Auto-Refreshing Bearer Transport + Streamable HTTP MCP Client
+  internal/mcpbridge/          # Lokale Stdio-MCP-Bridge für Desktop-Hosts
+  internal/mcpgateway/         # Streamable HTTP MCP Gateway + OAuth 2.1 Broker (Multi-User / LibreChat)
   internal/rest/               # Direkter REST-Client für Multipart-Media-Uploads & Logout
   internal/cli/                # Cobra-Commands (auth, domain commands, mcp, api, swagger, ai-guide)
   docs/PRD.md                  # Dieses Dokument

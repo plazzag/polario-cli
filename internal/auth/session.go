@@ -76,14 +76,14 @@ func StartLogin(ctx context.Context, httpClient *http.Client, instanceURL string
 		return nil, err
 	}
 
-	codeVerifier, err := generateCodeVerifier()
+	codeVerifier, err := GenerateCodeVerifier()
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	codeChallenge := codeChallengeS256(codeVerifier)
+	codeChallenge := CodeChallengeS256(codeVerifier)
 
-	state, err := generateState()
+	state, err := GenerateState()
 	if err != nil {
 		cancel()
 		return nil, err
@@ -160,14 +160,14 @@ func StartLogin(ctx context.Context, httpClient *http.Client, instanceURL string
 		_ = session.srv.Serve(ln)
 	}()
 
-	clientID, err := registerClient(loginCtx, httpClient, discovery.RegistrationEndpoint, clientName, redirectURI, discovery.Scope)
+	clientID, err := RegisterClient(loginCtx, httpClient, discovery.RegistrationEndpoint, clientName, redirectURI, discovery.Scope)
 	if err != nil {
 		session.Close()
 		return nil, err
 	}
 	session.ClientID = clientID
 
-	authURL, err := buildAuthorizeURL(discovery, clientID, redirectURI, codeChallenge, state)
+	authURL, err := BuildAuthorizeURL(discovery, clientID, redirectURI, codeChallenge, state)
 	if err != nil {
 		session.Close()
 		return nil, err
@@ -332,16 +332,16 @@ func (s *LoginSession) exchangeCode(ctx context.Context, code string) (TokenResu
 		defer cancel()
 	}
 
-	form := url.Values{
-		"grant_type":    {GrantTypeAuthorizationCode},
-		"client_id":     {s.ClientID},
-		"code":          {code},
-		"redirect_uri":  {s.RedirectURI},
-		"code_verifier": {s.codeVerifier},
-		"resource":      {s.Discovery.Resource},
-	}
-
-	tok, err := doTokenRequest(exchangeCtx, s.httpClient, s.Discovery.TokenEndpoint, form, false)
+	tok, err := ExchangeCode(
+		exchangeCtx,
+		s.httpClient,
+		s.Discovery.TokenEndpoint,
+		s.ClientID,
+		code,
+		s.RedirectURI,
+		s.codeVerifier,
+		s.Discovery.Resource,
+	)
 	return s.finish(tok, err)
 }
 

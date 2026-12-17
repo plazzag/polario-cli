@@ -2,12 +2,14 @@ package cli
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/plazzag/polario-cli/internal/mcpbridge"
+	"github.com/plazzag/polario-cli/internal/mcpgateway"
 	"github.com/spf13/cobra"
 )
 
@@ -373,8 +375,18 @@ func envBool(name string) bool {
 	}
 }
 
+type httpGatewayFlags struct {
+	listenAddr       string
+	publicURL        string
+	defaultInstance  string
+	allowedInstances []string
+	stateFile        string
+}
+
 func newMCPServeCmd(app *App) *cobra.Command {
 	var (
+		httpFlags httpGatewayFlags
+
 		noAutoConnect bool
 		noBrowser     bool
 		callbackAddr  string
@@ -384,9 +396,39 @@ func newMCPServeCmd(app *App) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "serve",
-		Short: "Run as an stdio MCP server with in-chat environment selection and OAuth 2.1 login",
-		Args:  wrapArgs(cobra.NoArgs),
+		Short: "Run as a Streamable HTTP MCP gateway (--http) or stdio MCP bridge",
+		Long: `Run polario as either:
+  - A Streamable HTTP MCP gateway + OAuth 2.1 broker (--http) for web/remote MCP
+    clients such as LibreChat, letting each user choose any Polario instance URL
+    in the browser and authenticate via Polario SSO.
+  - A local stdio MCP bridge (default, without --http) for desktop MCP hosts.`,
+		Example: `  # Local Streamable HTTP MCP gateway (auto-derives --public-url on loopback)
+  polario mcp serve --http 127.0.0.1:8080
+
+  # Production Streamable HTTP MCP gateway behind TLS reverse proxy
+  polario mcp serve --http :8080 --public-url https://polario-mcp.example.com --allowed-instances '*.polario.de'
+
+  # Local stdio MCP bridge
+  polario mcp serve`,
+		Args: wrapArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			listenAddr := firstNonEmpty(httpFlags.listenAddr, os.Getenv("POLARIO_MCP_HTTP_ADDR"))
+			if listenAddr != "" {
+				for _, flagName := range []string{"no-autoconnect", "no-browser", "callback-addr", "redirect-uri", "login-timeout"} {
+					if cmd.Flags().Changed(flagName) {
+						return NewUsageError(fmt.Errorf("--%s is only valid in stdio mode (without --http)", flagName))
+					}
+				}
+				httpFlags.listenAddr = listenAddr
+				return runMCPHTTPGateway(cmd, app, httpFlags)
+			}
+
+			for _, flagName := range []string{"public-url", "default-instance", "allowed-instances", "state-file"} {
+				if cmd.Flags().Changed(flagName) {
+					return NewUsageError(fmt.Errorf("--%s requires --http (or POLARIO_MCP_HTTP_ADDR)", flagName))
+				}
+			}
+
 			if loginTimeout <= 0 {
 				return NewUsageError(fmt.Errorf("--login-timeout must be greater than 0"))
 			}
@@ -414,13 +456,84 @@ func newMCPServeCmd(app *App) *cobra.Command {
 		},
 	}
 
-	cmd.Flags().BoolVar(&noAutoConnect, "no-autoconnect", false, "Do not auto-connect to a saved profile on startup; require defining the Polario environment in chat first (env: POLARIO_MCP_NO_AUTOCONNECT)")
-	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "Do not launch a local browser during in-chat OAuth2 login; only return the authorization URL (env: POLARIO_NO_BROWSER)")
-	cmd.Flags().StringVar(&callbackAddr, "callback-addr", "", "Bind address for the OAuth2 callback listener, default 127.0.0.1:0 (env: POLARIO_OAUTH_CALLBACK_ADDR)")
-	cmd.Flags().StringVar(&redirectURI, "redirect-uri", "", "Override OAuth2 redirect URI registered via DCR, e.g. for Docker port forwarding (env: POLARIO_OAUTH_REDIRECT_URI)")
-	cmd.Flags().DurationVar(&loginTimeout, "login-timeout", defaultLoginTimeout, "Timeout duration for an in-chat OAuth2 login flow")
+	cmd.Flags().StringVar(&httpFlags.listenAddr, "http", "", "HTTP mode: listen address for Streamable HTTP MCP gateway + OAuth 2.1 broker, e.g. 127.0.0.1:8080 or :8080 (env: POLARIO_MCP_HTTP_ADDR)")
+	cmd.Flags().StringVar(&httpFlags.publicURL, "public-url", "", "HTTP mode: external origin URL of the gateway, e.g. https://polario-mcp.example.com (auto-derived for loopback --http; env: POLARIO_MCP_PUBLIC_URL)")
+	cmd.Flags().StringVar(&httpFlags.defaultInstance, "default-instance", "", "HTTP mode: optional default Polario instance URL pre-filled on the OAuth browser login page (env: POLARIO_MCP_DEFAULT_INSTANCE)")
+	cmd.Flags().StringSliceVar(&httpFlags.allowedInstances, "allowed-instances", nil, "HTTP mode: optional comma-separated allowlist of Polario hostnames, wildcards (*.polario.de), or URLs (env: POLARIO_MCP_ALLOWED_INSTANCES)")
+	cmd.Flags().StringVar(&httpFlags.stateFile, "state-file", "", "HTTP mode: state file path for gateway OAuth clients and sessions, default <UserConfigDir>/polario-cli/gateway-state.json (env: POLARIO_MCP_STATE_FILE)")
+
+	cmd.Flags().BoolVar(&noAutoConnect, "no-autoconnect", false, "Stdio mode: do not auto-connect to a saved profile on startup (env: POLARIO_MCP_NO_AUTOCONNECT)")
+	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "Stdio mode: do not launch a local browser during in-chat OAuth2 login (env: POLARIO_NO_BROWSER)")
+	cmd.Flags().StringVar(&callbackAddr, "callback-addr", "", "Stdio mode: bind address for the OAuth2 callback listener, default 127.0.0.1:0 (env: POLARIO_OAUTH_CALLBACK_ADDR)")
+	cmd.Flags().StringVar(&redirectURI, "redirect-uri", "", "Stdio mode: override OAuth2 redirect URI registered via DCR (env: POLARIO_OAUTH_REDIRECT_URI)")
+	cmd.Flags().DurationVar(&loginTimeout, "login-timeout", defaultLoginTimeout, "Stdio mode: timeout duration for an in-chat OAuth2 login flow")
 
 	return cmd
+}
+
+func runMCPHTTPGateway(cmd *cobra.Command, app *App, flags httpGatewayFlags) error {
+	resolvedPublicURL := firstNonEmpty(flags.publicURL, os.Getenv("POLARIO_MCP_PUBLIC_URL"))
+	if resolvedPublicURL == "" {
+		derived, err := deriveLoopbackPublicURL(flags.listenAddr)
+		if err != nil {
+			return NewUsageError(fmt.Errorf("--public-url (or POLARIO_MCP_PUBLIC_URL) is required when --http listens on %q (or use a loopback address like 127.0.0.1:8080 for local testing): %w", flags.listenAddr, err))
+		}
+		resolvedPublicURL = derived
+	}
+
+	resolvedAllowed := flags.allowedInstances
+	if len(resolvedAllowed) == 0 {
+		if envAllowed := strings.TrimSpace(os.Getenv("POLARIO_MCP_ALLOWED_INSTANCES")); envAllowed != "" {
+			resolvedAllowed = []string{envAllowed}
+		}
+	}
+
+	resolvedStatePath := strings.TrimSpace(flags.stateFile)
+	if resolvedStatePath == "" {
+		var err error
+		resolvedStatePath, err = mcpgateway.DefaultStatePath()
+		if err != nil {
+			return err
+		}
+	}
+
+	store, err := mcpgateway.OpenStore(resolvedStatePath)
+	if err != nil {
+		return err
+	}
+
+	gw, err := mcpgateway.New(mcpgateway.Options{
+		PublicURL:        resolvedPublicURL,
+		Store:            store,
+		RequestTimeout:   app.effectiveTimeout(),
+		DefaultInstance:  firstNonEmpty(flags.defaultInstance, os.Getenv("POLARIO_MCP_DEFAULT_INSTANCE")),
+		AllowedInstances: resolvedAllowed,
+		Stderr:           app.stderr(),
+	})
+	if err != nil {
+		return NewUsageError(err)
+	}
+
+	return gw.Serve(cmd.Context(), flags.listenAddr)
+}
+
+func deriveLoopbackPublicURL(listenAddr string) (string, error) {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(listenAddr))
+	if err != nil {
+		return "", err
+	}
+	if port == "" || port == "0" {
+		return "", fmt.Errorf("a fixed port is required to derive a public URL")
+	}
+	lowerHost := strings.ToLower(strings.TrimSpace(host))
+	switch lowerHost {
+	case "localhost", "127.0.0.1":
+		return fmt.Sprintf("http://%s:%s", lowerHost, port), nil
+	case "::1":
+		return fmt.Sprintf("http://[::1]:%s", port), nil
+	default:
+		return "", fmt.Errorf("cannot derive public URL from non-loopback address %q", listenAddr)
+	}
 }
 
 func firstNonEmpty(values ...string) string {

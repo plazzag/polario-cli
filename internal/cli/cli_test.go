@@ -86,10 +86,32 @@ func TestMCPServeCommandRegistered(t *testing.T) {
 	if cmd == nil || cmd.Name() != "serve" {
 		t.Fatalf("found command = %v, want serve", cmd)
 	}
-	for _, flagName := range []string{"no-autoconnect", "no-browser", "callback-addr", "redirect-uri", "login-timeout"} {
+	for _, flagName := range []string{
+		"http", "public-url", "default-instance", "allowed-instances", "state-file",
+		"no-autoconnect", "no-browser", "callback-addr", "redirect-uri", "login-timeout",
+	} {
 		if cmd.Flags().Lookup(flagName) == nil {
 			t.Errorf("mcp serve missing expected flag --%s", flagName)
 		}
+	}
+}
+
+func TestMCPServeHTTPRequiresPublicURLForNonLoopback(t *testing.T) {
+	app := &App{
+		Timeout: defaultRequestTimeout,
+		Stdin:   strings.NewReader(""),
+		Stdout:  &bytes.Buffer{},
+		Stderr:  &bytes.Buffer{},
+	}
+	root := NewRootCmdWithApp(app)
+	root.SetArgs([]string{"mcp", "serve", "--http", ":8080"})
+
+	err := root.ExecuteContext(context.Background())
+	if ExitCodeForError(err) != ExitUsage {
+		t.Fatalf("exit code = %d (err=%v), want %d", ExitCodeForError(err), err, ExitUsage)
+	}
+	if !strings.Contains(err.Error(), "--public-url") {
+		t.Errorf("error = %q, expected mention of --public-url", err.Error())
 	}
 }
 

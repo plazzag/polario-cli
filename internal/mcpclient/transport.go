@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	defaultHTTPTimeout = 30 * time.Second
-	refreshSkewSeconds = 60
+	defaultHTTPTimeout    = 30 * time.Second
+	refreshSkewSeconds    = 60
+	maxErrorBodyDrainSize = 64 << 10
 )
 
 // TokenManager manages OAuth 2.1 access tokens and serializes rotating refresh
@@ -27,6 +28,7 @@ const (
 type TokenManager struct {
 	mu         sync.Mutex
 	store      *config.Store
+	onRefresh  func(config.Profile) error
 	profile    config.Profile
 	httpClient *http.Client
 	now        func() time.Time
@@ -46,10 +48,29 @@ func NewTokenManager(store *config.Store, profile config.Profile, httpClient *ht
 	}
 }
 
+// NewTokenManagerWithCallback constructs a TokenManager that persists rotated
+// tokens via onRefresh instead of a shared config.Store.
+func NewTokenManagerWithCallback(profile config.Profile, httpClient *http.Client, onRefresh func(config.Profile) error) *TokenManager {
+	tm := NewTokenManager(nil, profile, httpClient)
+	tm.onRefresh = onRefresh
+	return tm
+}
+
 // AccessToken returns a valid access token, proactively refreshing when within
 // 60 seconds of expiry or when forceRefresh is true. Rotated tokens are persisted
-// to the config store before the mutex is released.
+// via onRefresh (if configured) or the config store before the mutex is released.
 func (tm *TokenManager) AccessToken(ctx context.Context, forceRefresh bool) (string, error) {
+	return tm.accessToken(ctx, forceRefresh, "")
+}
+
+// refreshAfter401 refreshes the access token only if no concurrent caller has
+// already rotated past failedToken, preventing N parallel 401 responses from
+// triggering N redundant rotating-refresh-token exchanges.
+func (tm *TokenManager) refreshAfter401(ctx context.Context, failedToken string) (string, error) {
+	return tm.accessToken(ctx, true, failedToken)
+}
+
+func (tm *TokenManager) accessToken(ctx context.Context, forceRefresh bool, failedToken string) (string, error) {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 
@@ -58,6 +79,9 @@ func (tm *TokenManager) AccessToken(ctx context.Context, forceRefresh bool) (str
 		nowFn = time.Now
 	}
 
+	if failedToken != "" && tm.profile.AccessToken != "" && tm.profile.AccessToken != failedToken && nowFn().Unix() < tm.profile.ExpiresAt-refreshSkewSeconds {
+		return tm.profile.AccessToken, nil
+	}
 	if !forceRefresh && tm.profile.AccessToken != "" && nowFn().Unix() < tm.profile.ExpiresAt-refreshSkewSeconds {
 		return tm.profile.AccessToken, nil
 	}
@@ -90,7 +114,11 @@ func (tm *TokenManager) AccessToken(ctx context.Context, forceRefresh bool) (str
 
 	tm.profile = updated
 
-	if tm.store != nil {
+	if tm.onRefresh != nil {
+		if err := tm.onRefresh(tm.profile); err != nil {
+			return "", fmt.Errorf("persist refreshed tokens: %w", err)
+		}
+	} else if tm.store != nil {
 		if err := tm.store.UpsertProfile(tm.profile, false); err != nil {
 			return "", fmt.Errorf("persist refreshed tokens: %w", err)
 		}
@@ -171,10 +199,10 @@ func (rt *bearerRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 		return resp, nil
 	}
 
-	_, _ = io.Copy(io.Discard, resp.Body)
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBodyDrainSize))
 	_ = resp.Body.Close()
 
-	newToken, err := rt.tokens.AccessToken(req.Context(), true)
+	newToken, err := rt.tokens.refreshAfter401(req.Context(), token)
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +212,7 @@ func (rt *bearerRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 		return nil, err
 	}
 	if retryResp.StatusCode == http.StatusUnauthorized {
-		_, _ = io.Copy(io.Discard, retryResp.Body)
+		_, _ = io.Copy(io.Discard, io.LimitReader(retryResp.Body, maxErrorBodyDrainSize))
 		_ = retryResp.Body.Close()
 		return nil, fmt.Errorf("mcp request unauthorized after token refresh: %w", auth.ErrAuthExpired)
 	}

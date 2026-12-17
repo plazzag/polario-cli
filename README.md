@@ -220,98 +220,100 @@ polario swagger calendar
 
 ---
 
-## LibreChat & Stdio MCP Integration (`polario mcp serve`)
+## LibreChat & MCP Integration (`polario mcp serve`)
 
-The CLI includes a built-in stdio MCP server bridge (`polario mcp serve`). This allows MCP-native chat platforms like **LibreChat**, **Cursor**, and **Claude Desktop** to connect to any Polario environment directly from inside the chat — you define the Polario environment URL in the chat first, and then run the OAuth 2.1 + PKCE SSO flow interactively without pre-authenticating a fixed instance on the host.
+`polario mcp serve` supports two modes:
 
-### How the In-Chat Flow Works
+1. **Streamable HTTP MCP Gateway + OAuth 2.1 Broker (`--http`) — Recommended for LibreChat, Docker, Remote & Multi-User Setups**
+2. **Stdio MCP Bridge (default without `--http`) — For local single-user desktop setups**
 
-1. **Starts cleanly without pre-login**: `polario mcp serve` starts immediately even when no profile or `config.json` exists yet.
-2. **Define the Polario environment in chat** (`polario_set_environment`): Tell the assistant which Polario instance URL to connect to (e.g. *"Verbinde dich mit https://staging.polario.de"*). Existing valid credentials are reused automatically; otherwise the environment is prepared for OAuth 2.1 login.
-3. **Run OAuth 2.1 + PKCE SSO** (`polario_oauth_start` → `polario_oauth_complete`):
-   - `polario_oauth_start` requires a defined Polario environment first and returns a clickable `authorizationUrl` directly in the chat.
-   - Sign in via Polario SSO in your browser.
-   - **Local setups**: The loopback callback (`http://127.0.0.1:<port>/callback`) completes automatically in the background; confirm in chat (`polario_oauth_complete`).
-   - **Docker / Remote LibreChat**: If the browser cannot reach `127.0.0.1:<port>` inside the container, copy the full redirect URL from your browser's address bar (`http://127.0.0.1:<port>/callback?code=...&state=...`) and paste it into the chat (`polario_oauth_complete` with `callbackUrl`).
-4. **Full Polario tool & skill access**: All upstream Polario tools, skills, and prompts are registered dynamically (`notifications/tools/list_changed`) **and** remain accessible via universal proxy tools (`polario_mcp_tools`, `polario_mcp_call`, `polario_mcp_skills`) for hosts that do not reload tool lists mid-chat.
-5. **Switch environments anytime**: Call `polario_set_environment` with another URL or disconnect with `polario_logout`.
+### Recommended: Streamable HTTP MCP Gateway (`polario mcp serve --http`)
 
-### Quickstart with LibreChat
+Instead of fragile localhost callbacks or copy-pasting redirect URLs in chat, the HTTP MCP Gateway acts as a **native MCP OAuth 2.1 Broker**:
 
-#### 1. Configure `librechat.yaml`
+1. **MCP host connects natively** (`type: streamable-http`) to `https://polario-mcp.example.com/mcp`.
+2. **Click "Connect" in LibreChat (or any MCP client supporting Streamable HTTP + RFC 9728 / RFC 8414 / RFC 7591 OAuth 2.1)**: the host runs standard discovery and Dynamic Client Registration, then opens the gateway's browser login page (`/authorize`).
+3. **Enter any Polario instance URL in the browser**: pick an operator-configured suggested Polario environment or type any URL (e.g. `https://staging.polario.de`).
+4. **Automatic Polario SSO + HTTPS callback**: the gateway caches one upstream DCR client per Polario instance with its fixed HTTPS callback (`https://polario-mcp.example.com/oauth/callback`), redirects to Polario SSO, exchanges tokens, and redirects seamlessly back to your MCP client.
+5. **Isolated multi-user sessions**: every user receives their own gateway bearer/refresh token mapped to their own Polario instance and rotating upstream refresh token. Gateway state is persisted atomically with `0600` file permissions (protect the host volume accordingly, as it holds upstream refresh tokens).
 
-Add `polario` to the `mcpServers` section of your `librechat.yaml` (no pre-login required):
+> **Note:** `--public-url` must be an origin without a path prefix (e.g. `https://polario-mcp.example.com`; a trailing `/mcp` is stripped automatically). For desktop clients that do not support remote Streamable HTTP + OAuth 2.1 directly, use the local stdio MCP bridge below.
+
+#### 1. Start the Gateway
+
+```bash
+polario mcp serve \
+  --http :8080 \
+  --public-url https://polario-mcp.example.com \
+  --allowed-instances "*.polario.de,*.polario.dev" \
+  --state-file /var/lib/polario-mcp/gateway-state.json
+```
+
+For local testing (auto-derives `--public-url` on loopback):
+
+```bash
+polario mcp serve --http 127.0.0.1:8080
+```
+
+#### 2. Configure LibreChat (`librechat.yaml`)
 
 ```yaml
 mcpServers:
   polario:
-    type: stdio
-    command: polario
-    args:
-      - mcp
-      - serve
+    type: streamable-http
+    url: https://polario-mcp.example.com/mcp
 ```
 
-To always start clean and require defining the Polario environment in chat on every session start:
-
-```yaml
-mcpServers:
-  polario:
-    type: stdio
-    command: polario
-    args:
-      - mcp
-      - serve
-      - --no-autoconnect
-```
-
-Optional: if you already ran `polario login https://staging.polario.de --name staging` on the host, you can still pre-select a profile with `--profile staging` or `env: { POLARIO_PROFILE: "staging" }`.
-
-#### 2. Docker Deployments (LibreChat in `docker-compose`)
-
-Mount the Linux static `polario` binary (`polario_linux_amd64` / `polario_linux_arm64` from [Releases](https://github.com/plazzag/polario-cli/releases)) and a writable config directory (for persisting profiles created via in-chat OAuth2 login):
+#### 3. Docker Compose Example
 
 ```yaml
 services:
-  api:
+  polario-mcp-gateway:
+    image: alpine:3.21
+    # Use static binary built with: CGO_ENABLED=0 go build -o polario
+    command: ["/usr/local/bin/polario", "mcp", "serve"]
     volumes:
-      - /usr/local/bin/polario:/usr/local/bin/polario:ro
-      - polario_config:/root/.config/polario-cli:rw
+      - ./polario:/usr/local/bin/polario:ro
+      - polario_gateway_state:/data:rw
     environment:
-      - POLARIO_CONFIG=/root/.config/polario-cli/config.json
-      - POLARIO_NO_BROWSER=true
-      - POLARIO_MCP_NO_AUTOCONNECT=true
+      - POLARIO_MCP_HTTP_ADDR=:8080
+      - POLARIO_MCP_PUBLIC_URL=https://polario-mcp.example.com
+      - POLARIO_MCP_ALLOWED_INSTANCES=*.polario.de,*.polario.dev
+      - POLARIO_MCP_STATE_FILE=/data/gateway-state.json
+    ports:
+      - "8080:8080"
 
 volumes:
-  polario_config:
+  polario_gateway_state:
 ```
 
-*(Optional automatic callback in Docker: map a port like `ports: ["18923:18923"]` and set `POLARIO_OAUTH_CALLBACK_ADDR=0.0.0.0:18923` and `POLARIO_OAUTH_REDIRECT_URI=http://127.0.0.1:18923/callback`. Without port mapping, simply paste the browser's redirect URL into the chat.)*
+Place Caddy, Traefik, or Nginx in front of port `8080` to terminate TLS. Health checks: `GET /healthz`.
 
-#### 3. Restart LibreChat
+#### Gateway Flags & Environment Variables
 
-```bash
-docker compose restart api
-# Or for local installations:
-npm run backend
+| Flag | Env Var | Description |
+|------|---------|-------------|
+| `--http` | `POLARIO_MCP_HTTP_ADDR` | Listen address (e.g. `:8080`) — enables HTTP Gateway mode |
+| `--public-url` | `POLARIO_MCP_PUBLIC_URL` | External HTTPS base URL (e.g. `https://polario-mcp.example.com`) |
+| `--default-instance` | `POLARIO_MCP_DEFAULT_INSTANCE` | Optional pre-filled Polario URL on login page |
+| `--allowed-instances` | `POLARIO_MCP_ALLOWED_INSTANCES` | Optional comma-separated allowlist of hosts/wildcards |
+| `--state-file` | `POLARIO_MCP_STATE_FILE` | Persistent `0600` JSON file path |
+
+---
+
+### Alternative: Local Stdio MCP Bridge (`polario mcp serve`)
+
+For local single-user desktop setups, run without `--http`:
+
+```yaml
+mcpServers:
+  polario:
+    type: stdio
+    command: polario
+    args: ["mcp", "serve"]
 ```
 
-Enable the **polario** MCP tools in LibreChat, tell the chat your Polario environment URL, sign in via the OAuth 2.1 link shown in chat, and start managing Polario.
-
-#### Built-in `polario mcp serve` Tools & Flags
-
-| Tool | Purpose |
-|------|---------|
-| `polario_status` | Show current environment, auth state, pending OAuth2 login, and saved profiles |
-| `polario_set_environment` | Define or switch the target Polario URL (or saved profile) in chat |
-| `polario_oauth_start` | Start OAuth 2.1 + PKCE SSO for the defined environment and return `authorizationUrl` |
-| `polario_oauth_complete` | Confirm automatic callback or finish login via pasted `callbackUrl` / `code` |
-| `polario_logout` | Disconnect and optionally delete stored credentials |
-| `polario_mcp_tools` | List upstream Polario tools or inspect a tool's full JSON schema |
-| `polario_mcp_call` | Invoke any upstream Polario MCP tool by name and arguments |
-| `polario_mcp_skills` | List or read upstream Polario workflow skills |
-
-Flags: `--no-autoconnect` (`POLARIO_MCP_NO_AUTOCONNECT`), `--no-browser` (`POLARIO_NO_BROWSER`), `--callback-addr` (`POLARIO_OAUTH_CALLBACK_ADDR`), `--redirect-uri` (`POLARIO_OAUTH_REDIRECT_URI`), `--login-timeout` (default `5m`).
+Flags for stdio mode: `--no-autoconnect` (`POLARIO_MCP_NO_AUTOCONNECT`), `--no-browser` (`POLARIO_NO_BROWSER`), `--callback-addr`, `--redirect-uri`, `--login-timeout` (default `5m`).
 
 ---
 

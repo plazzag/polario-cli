@@ -2,6 +2,7 @@ package auth
 
 import (
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -14,8 +15,12 @@ const (
 	GrantTypeRefreshToken = "refresh_token"
 	// CodeChallengeMethodS256 is the RFC 7636 SHA-256 PKCE code challenge method.
 	CodeChallengeMethodS256 = "S256"
-	// TokenEndpointAuthNone indicates a public native client without a client secret.
+	// TokenEndpointAuthNone indicates a public client without a client secret.
 	TokenEndpointAuthNone = "none"
+	// TokenEndpointAuthBasic indicates HTTP Basic client_secret authentication.
+	TokenEndpointAuthBasic = "client_secret_basic"
+	// TokenEndpointAuthPost indicates form-body client_secret authentication.
+	TokenEndpointAuthPost = "client_secret_post"
 
 	defaultClientName    = "Polario CLI"
 	defaultLoginTimeout  = 5 * time.Minute
@@ -26,6 +31,40 @@ const (
 // ErrAuthExpired indicates that credentials or refresh tokens are no longer valid
 // and interactive re-authentication is required.
 var ErrAuthExpired = errors.New("authentication expired")
+
+// OAuthError represents a structured OAuth 2.1 error response returned by an
+// authorization server's token endpoint.
+type OAuthError struct {
+	StatusCode  int
+	Code        string
+	Description string
+	Err         error
+}
+
+func (e *OAuthError) Error() string {
+	detail := e.Code
+	if e.Description != "" {
+		if detail != "" {
+			detail += ": " + e.Description
+		} else {
+			detail = e.Description
+		}
+	}
+	if e.Err != nil {
+		if detail != "" {
+			return fmt.Sprintf("token endpoint HTTP %d (%s): %v", e.StatusCode, detail, e.Err)
+		}
+		return fmt.Sprintf("token endpoint HTTP %d: %v", e.StatusCode, e.Err)
+	}
+	if detail != "" {
+		return fmt.Sprintf("token endpoint HTTP %d: %s", e.StatusCode, detail)
+	}
+	return fmt.Sprintf("token endpoint HTTP %d", e.StatusCode)
+}
+
+func (e *OAuthError) Unwrap() error {
+	return e.Err
+}
 
 // DiscoveryResult holds the discovered OAuth 2.1 endpoints and metadata for a Polario instance.
 type DiscoveryResult struct {

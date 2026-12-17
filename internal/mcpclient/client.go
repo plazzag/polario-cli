@@ -13,7 +13,10 @@ import (
 	"github.com/plazzag/polario-cli/internal/version"
 )
 
-const skillURIPrefix = "polario://skills/"
+const (
+	skillURIPrefix     = "polario://skills/"
+	maxPaginationPages = 100
+)
 
 // Client wraps a stateless Streamable HTTP MCP ClientSession backed by an
 // auto-refreshing OAuth 2.1 TokenManager.
@@ -23,9 +26,31 @@ type Client struct {
 	session   *mcp.ClientSession
 }
 
+// ConnectOptions configures upstream MCP client connectivity and token persistence.
+type ConnectOptions struct {
+	Store      *config.Store
+	OnRefresh  func(config.Profile) error
+	HTTPClient *http.Client
+	Timeout    time.Duration
+}
+
 // Connect creates a TokenManager, configures a stateless Streamable HTTP MCP
 // transport with bearer auth and 401 refresh-retry, and initializes the session.
 func Connect(ctx context.Context, store *config.Store, profile config.Profile, timeout time.Duration) (*Client, error) {
+	return ConnectWithOptions(ctx, profile, ConnectOptions{
+		Store:   store,
+		Timeout: timeout,
+	})
+}
+
+// ConnectWithOptions creates a TokenManager and initializes a stateless Streamable
+// HTTP MCP client session with customizable persistence and HTTP transport.
+func ConnectWithOptions(ctx context.Context, profile config.Profile, opts ConnectOptions) (*Client, error) {
+	if opts.Store != nil && opts.OnRefresh != nil {
+		return nil, errors.New("mcpclient: Store and OnRefresh are mutually exclusive")
+	}
+
+	timeout := opts.Timeout
 	if timeout <= 0 {
 		timeout = defaultHTTPTimeout
 	}
@@ -39,16 +64,27 @@ func Connect(ctx context.Context, store *config.Store, profile config.Profile, t
 	}
 
 	refreshHTTP := &http.Client{Timeout: timeout}
-	tokens := NewTokenManager(store, profile, refreshHTTP)
-
-	authedHTTP := &http.Client{
-		Timeout:   timeout,
-		Transport: newBearerRoundTripper(http.DefaultTransport, tokens),
+	if opts.HTTPClient != nil {
+		cloned := *opts.HTTPClient
+		if cloned.Timeout <= 0 {
+			cloned.Timeout = timeout
+		}
+		refreshHTTP = &cloned
 	}
+
+	var tokens *TokenManager
+	if opts.OnRefresh != nil {
+		tokens = NewTokenManagerWithCallback(profile, refreshHTTP, opts.OnRefresh)
+	} else {
+		tokens = NewTokenManager(opts.Store, profile, refreshHTTP)
+	}
+
+	authedHTTP := *refreshHTTP
+	authedHTTP.Transport = newBearerRoundTripper(refreshHTTP.Transport, tokens)
 
 	transport := &mcp.StreamableClientTransport{
 		Endpoint:             endpoint,
-		HTTPClient:           authedHTTP,
+		HTTPClient:           &authedHTTP,
 		DisableStandaloneSSE: true,
 		MaxRetries:           -1,
 	}
@@ -108,20 +144,25 @@ func (c *Client) ListTools(ctx context.Context) ([]*mcp.Tool, error) {
 		tools  []*mcp.Tool
 		cursor string
 	)
+	seen := make(map[string]struct{})
 
-	for {
+	for page := 0; page < maxPaginationPages; page++ {
 		res, err := c.session.ListTools(ctx, &mcp.ListToolsParams{Cursor: cursor})
 		if err != nil {
 			return nil, fmt.Errorf("list tools: %w", err)
 		}
 		tools = append(tools, res.Tools...)
 		if res.NextCursor == "" {
-			break
+			return tools, nil
 		}
+		if _, dup := seen[res.NextCursor]; dup {
+			return nil, fmt.Errorf("list tools: repeated pagination cursor %q", res.NextCursor)
+		}
+		seen[res.NextCursor] = struct{}{}
 		cursor = res.NextCursor
 	}
 
-	return tools, nil
+	return nil, fmt.Errorf("list tools: exceeded maximum pagination pages (%d)", maxPaginationPages)
 }
 
 // DescribeTool returns the exact MCP tool matching name or an error if not found.
@@ -158,8 +199,9 @@ func (c *Client) ListSkills(ctx context.Context) ([]*mcp.Resource, error) {
 		skills []*mcp.Resource
 		cursor string
 	)
+	seen := make(map[string]struct{})
 
-	for {
+	for page := 0; page < maxPaginationPages; page++ {
 		res, err := c.session.ListResources(ctx, &mcp.ListResourcesParams{Cursor: cursor})
 		if err != nil {
 			return nil, fmt.Errorf("list resources: %w", err)
@@ -170,12 +212,16 @@ func (c *Client) ListSkills(ctx context.Context) ([]*mcp.Resource, error) {
 			}
 		}
 		if res.NextCursor == "" {
-			break
+			return skills, nil
 		}
+		if _, dup := seen[res.NextCursor]; dup {
+			return nil, fmt.Errorf("list resources: repeated pagination cursor %q", res.NextCursor)
+		}
+		seen[res.NextCursor] = struct{}{}
 		cursor = res.NextCursor
 	}
 
-	return skills, nil
+	return nil, fmt.Errorf("list resources: exceeded maximum pagination pages (%d)", maxPaginationPages)
 }
 
 // GetSkill reads a Polario skill resource by short name or full URI and joins its text contents.
@@ -207,20 +253,25 @@ func (c *Client) ListPrompts(ctx context.Context) ([]*mcp.Prompt, error) {
 		prompts []*mcp.Prompt
 		cursor  string
 	)
+	seen := make(map[string]struct{})
 
-	for {
+	for page := 0; page < maxPaginationPages; page++ {
 		res, err := c.session.ListPrompts(ctx, &mcp.ListPromptsParams{Cursor: cursor})
 		if err != nil {
 			return nil, fmt.Errorf("list prompts: %w", err)
 		}
 		prompts = append(prompts, res.Prompts...)
 		if res.NextCursor == "" {
-			break
+			return prompts, nil
 		}
+		if _, dup := seen[res.NextCursor]; dup {
+			return nil, fmt.Errorf("list prompts: repeated pagination cursor %q", res.NextCursor)
+		}
+		seen[res.NextCursor] = struct{}{}
 		cursor = res.NextCursor
 	}
 
-	return prompts, nil
+	return nil, fmt.Errorf("list prompts: exceeded maximum pagination pages (%d)", maxPaginationPages)
 }
 
 // GetPrompt fetches a rendered MCP prompt by name and arguments.

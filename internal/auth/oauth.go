@@ -66,9 +66,49 @@ func Refresh(ctx context.Context, httpClient *http.Client, tokenEndpoint, client
 	return doTokenRequest(ctx, httpClient, tokenEndpoint, form, true)
 }
 
-func registerClient(ctx context.Context, httpClient *http.Client, registrationEndpoint, clientName, redirectURI, scope string) (string, error) {
+// ExchangeCode exchanges an OAuth 2.1 authorization code + PKCE verifier for access and refresh tokens.
+func ExchangeCode(ctx context.Context, httpClient *http.Client, tokenEndpoint, clientID, code, redirectURI, codeVerifier, resource string) (TokenResult, error) {
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
+	}
+	if strings.TrimSpace(tokenEndpoint) == "" {
+		return TokenResult{}, fmt.Errorf("token endpoint is required")
+	}
+	if strings.TrimSpace(clientID) == "" {
+		return TokenResult{}, fmt.Errorf("client ID is required")
+	}
+	if strings.TrimSpace(code) == "" {
+		return TokenResult{}, fmt.Errorf("authorization code is required")
+	}
+
+	form := url.Values{
+		"grant_type":    {GrantTypeAuthorizationCode},
+		"client_id":     {clientID},
+		"code":          {code},
+		"redirect_uri":  {redirectURI},
+		"code_verifier": {codeVerifier},
+		"resource":      {resource},
+	}
+
+	return doTokenRequest(ctx, httpClient, tokenEndpoint, form, false)
+}
+
+// RegisterClient performs RFC 7591 Dynamic Client Registration for a public OAuth 2.1 client.
+func RegisterClient(ctx context.Context, httpClient *http.Client, registrationEndpoint, clientName, redirectURI, scope string) (string, error) {
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
+	}
+
+	appType := "native"
+	if parsed, err := url.Parse(redirectURI); err == nil && strings.EqualFold(parsed.Scheme, "https") {
+		host := strings.ToLower(parsed.Hostname())
+		if host != "localhost" && host != "127.0.0.1" && host != "::1" {
+			appType = "web"
+		}
+	}
+
 	payload := dcrRequest{
-		ApplicationType:         "native",
+		ApplicationType:         appType,
 		ClientName:              clientName,
 		GrantTypes:              []string{GrantTypeAuthorizationCode, GrantTypeRefreshToken},
 		RedirectURIs:            []string{redirectURI},
@@ -114,7 +154,8 @@ func registerClient(ctx context.Context, httpClient *http.Client, registrationEn
 	return dcrResp.ClientID, nil
 }
 
-func buildAuthorizeURL(discovery DiscoveryResult, clientID, redirectURI, codeChallenge, state string) (string, error) {
+// BuildAuthorizeURL constructs an OAuth 2.1 authorization request URL with PKCE S256 and RFC 8707 resource indicator.
+func BuildAuthorizeURL(discovery DiscoveryResult, clientID, redirectURI, codeChallenge, state string) (string, error) {
 	u, err := url.Parse(discovery.AuthorizationEndpoint)
 	if err != nil {
 		return "", fmt.Errorf("invalid authorization endpoint: %w", err)
@@ -157,28 +198,18 @@ func doTokenRequest(ctx context.Context, httpClient *http.Client, tokenEndpoint 
 		var oauthErr oauthErrorResponse
 		_ = json.Unmarshal(body, &oauthErr)
 
-		detail := oauthErr.Error
-		if oauthErr.ErrorDescription != "" {
-			if detail != "" {
-				detail += ": " + oauthErr.ErrorDescription
-			} else {
-				detail = oauthErr.ErrorDescription
-			}
-		}
-
 		expired := oauthErr.Error == "invalid_grant" ||
 			(isRefresh && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized))
+		var wrapped error
 		if expired {
-			if detail != "" {
-				return TokenResult{}, fmt.Errorf("token endpoint HTTP %d (%s): %w", resp.StatusCode, detail, ErrAuthExpired)
-			}
-			return TokenResult{}, fmt.Errorf("token endpoint HTTP %d: %w", resp.StatusCode, ErrAuthExpired)
+			wrapped = ErrAuthExpired
 		}
-
-		if detail != "" {
-			return TokenResult{}, fmt.Errorf("token endpoint HTTP %d: %s", resp.StatusCode, detail)
+		return TokenResult{}, &OAuthError{
+			StatusCode:  resp.StatusCode,
+			Code:        oauthErr.Error,
+			Description: oauthErr.ErrorDescription,
+			Err:         wrapped,
 		}
-		return TokenResult{}, fmt.Errorf("token endpoint HTTP %d", resp.StatusCode)
 	}
 
 	var tokResp tokenResponse
