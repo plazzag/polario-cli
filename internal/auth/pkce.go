@@ -12,20 +12,24 @@ const (
 	oauthStateBytes   = 32
 )
 
-func generateCodeVerifier() (string, error) {
-	return randomBase64URL(pkceVerifierBytes)
+// GenerateCodeVerifier generates a cryptographically random RFC 7636 PKCE code verifier.
+func GenerateCodeVerifier() (string, error) {
+	return RandomBase64URL(pkceVerifierBytes)
 }
 
-func codeChallengeS256(verifier string) string {
+// CodeChallengeS256 derives the RFC 7636 S256 code challenge for verifier.
+func CodeChallengeS256(verifier string) string {
 	sum := sha256.Sum256([]byte(verifier))
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-func generateState() (string, error) {
-	return randomBase64URL(oauthStateBytes)
+// GenerateState generates a cryptographically random OAuth2 state token.
+func GenerateState() (string, error) {
+	return RandomBase64URL(oauthStateBytes)
 }
 
-func randomBase64URL(numBytes int) (string, error) {
+// RandomBase64URL returns numBytes of crypto/rand entropy encoded as unpadded base64url.
+func RandomBase64URL(numBytes int) (string, error) {
 	buf := make([]byte, numBytes)
 	if _, err := rand.Read(buf); err != nil {
 		return "", fmt.Errorf("generate random bytes: %w", err)

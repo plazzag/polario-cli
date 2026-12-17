@@ -577,9 +577,9 @@ func TestOpenBrowserRejectsInvalidURLs(t *testing.T) {
 func TestPKCE(t *testing.T) {
 	t.Parallel()
 
-	verifier, err := generateCodeVerifier()
+	verifier, err := GenerateCodeVerifier()
 	if err != nil {
-		t.Fatalf("generateCodeVerifier() error = %v", err)
+		t.Fatalf("GenerateCodeVerifier() error = %v", err)
 	}
 	if len(verifier) != 64 {
 		t.Errorf("len(verifier) = %d, want 64", len(verifier))
@@ -588,8 +588,67 @@ func TestPKCE(t *testing.T) {
 	// RFC 7636 Appendix B test vector.
 	const rfcVerifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
 	const rfcChallenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
-	if got := codeChallengeS256(rfcVerifier); got != rfcChallenge {
-		t.Errorf("codeChallengeS256() = %q, want %q", got, rfcChallenge)
+	if got := CodeChallengeS256(rfcVerifier); got != rfcChallenge {
+		t.Errorf("CodeChallengeS256() = %q, want %q", got, rfcChallenge)
+	}
+}
+
+func TestRegisterClientApplicationType(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name        string
+		redirectURI string
+		wantAppType string
+	}{
+		{name: "loopback http", redirectURI: "http://127.0.0.1:8080/oauth/callback", wantAppType: "native"},
+		{name: "loopback https", redirectURI: "https://localhost:8443/oauth/callback", wantAppType: "native"},
+		{name: "public https web", redirectURI: "https://polario-mcp.example.com/oauth/callback", wantAppType: "web"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var gotReq dcrRequest
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := json.NewDecoder(r.Body).Decode(&gotReq); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(dcrResponse{ClientID: "cid-1"})
+			}))
+			t.Cleanup(srv.Close)
+
+			cid, err := RegisterClient(context.Background(), srv.Client(), srv.URL, "Test Client", tc.redirectURI, ScopeMCPTools)
+			if err != nil {
+				t.Fatalf("RegisterClient() error = %v", err)
+			}
+			if cid != "cid-1" {
+				t.Fatalf("clientID = %q, want cid-1", cid)
+			}
+			if gotReq.ApplicationType != tc.wantAppType {
+				t.Errorf("application_type = %q, want %q", gotReq.ApplicationType, tc.wantAppType)
+			}
+		})
+	}
+}
+
+func TestExchangeCodeReturnsTypedOAuthError(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeTokenError(w, http.StatusUnauthorized, "invalid_client", "client unknown")
+	}))
+	t.Cleanup(srv.Close)
+
+	_, err := ExchangeCode(context.Background(), srv.Client(), srv.URL, "cid", "code", "https://example.com/cb", "verifier", "https://example.com/api/mcp")
+	var oauthErr *OAuthError
+	if !errors.As(err, &oauthErr) {
+		t.Fatalf("expected *OAuthError, got %T (%v)", err, err)
+	}
+	if oauthErr.Code != "invalid_client" || oauthErr.StatusCode != http.StatusUnauthorized {
+		t.Errorf("unexpected OAuthError: %+v", oauthErr)
 	}
 }
 

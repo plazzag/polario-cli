@@ -244,36 +244,7 @@ func (b *Bridge) invokeUpstreamTool(ctx context.Context, name string, args map[s
 // sanitizeTool clones t and ensures InputSchema/OutputSchema cannot cause
 // mcp.Server.AddTool to panic on unexpected upstream schema shapes.
 func sanitizeTool(t *mcp.Tool) *mcp.Tool {
-	cloned := *t
-	cloned.InputSchema = ensureObjectSchema(t.InputSchema)
-	if t.OutputSchema != nil {
-		if _, err := json.Marshal(t.OutputSchema); err != nil {
-			cloned.OutputSchema = nil
-		}
-	}
-	return &cloned
-}
-
-func ensureObjectSchema(schema any) any {
-	if schema == nil {
-		return json.RawMessage(`{"type":"object"}`)
-	}
-	raw, err := json.Marshal(schema)
-	if err != nil {
-		return json.RawMessage(`{"type":"object"}`)
-	}
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
-		return json.RawMessage(`{"type":"object"}`)
-	}
-	if typ, _ := m["type"].(string); typ != "object" {
-		m["type"] = "object"
-		if fixed, err := json.Marshal(m); err == nil {
-			return json.RawMessage(fixed)
-		}
-		return json.RawMessage(`{"type":"object"}`)
-	}
-	return json.RawMessage(raw)
+	return mcpclient.SanitizeTool(t)
 }
 
 func (b *Bridge) logf(format string, args ...any) {
