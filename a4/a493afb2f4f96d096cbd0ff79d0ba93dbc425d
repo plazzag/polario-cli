@@ -1,0 +1,60 @@
+AGENTS.md
+  h_4a3ea86dc0e376 1-58
+internal/auth/oauth.go
+  h_4a3ea86dc0e376 44,62-69,96-98,231-235,238
+internal/auth/oauth_test.go
+  h_4a3ea86dc0e376 527,542,555,711-855
+internal/auth/session.go
+  h_4a3ea86dc0e376 140-148,156-165,260,269,275,281-285,287,290,302,305-307,339-341,353,358-360,364,366,368-369,381-384,387,397-399
+internal/mcpbridge/bridge.go
+  h_4a3ea86dc0e376 134-135
+internal/mcpbridge/bridge_test.go
+  h_4a3ea86dc0e376 17,36,165,171-173,476-724
+internal/mcpbridge/proxy_tools.go
+  h_4a3ea86dc0e376 180,185,193,196-206
+internal/mcpbridge/sync.go
+  h_4a3ea86dc0e376 11,19-23,174-180,184,186,209-215,219-224,230,232-286,289-292,294-301,304-342,356
+internal/mcpbridge/tools.go
+  h_4a3ea86dc0e376 152-174
+internal/mcpbridge/tools_oauth.go
+  h_4a3ea86dc0e376 110-117,121,124-129,134,146-160,162-169,196,214-216,221-222,228,269-289
+internal/mcpclient/sanitize.go
+  h_4a3ea86dc0e376 4,10-12,17,22-33
+internal/mcpclient/sanitize_test.go
+  h_4a3ea86dc0e376 1-95
+internal/mcpclient/transport.go
+  h_4a3ea86dc0e376 29-35,74-99,108,110,113,128,145-154
+internal/mcpclient/transport_test.go
+  h_4a3ea86dc0e376 563-652
+internal/mcpgateway/allowlist.go
+  h_4a3ea86dc0e376 15,55-63,161,167-184
+internal/mcpgateway/gateway.go
+  h_4a3ea86dc0e376 216-236,257-261,265
+internal/mcpgateway/gateway_edge_test.go
+  h_4a3ea86dc0e376 321-379
+internal/mcpgateway/gateway_oauth_conformance_test.go
+  h_4a3ea86dc0e376 291-348
+internal/mcpgateway/gateway_security_test.go
+  h_4a3ea86dc0e376 4,7,183-279
+internal/mcpgateway/mock_polario_test.go
+  h_4a3ea86dc0e376 15,34-35,67-75,124,127,132-135,178-191
+internal/mcpgateway/oauth_authorize.go
+  h_4a3ea86dc0e376 6,189-193
+internal/mcpgateway/oauth_token.go
+  h_4a3ea86dc0e376 221-230,237-262
+internal/mcpgateway/proxy.go
+  h_4a3ea86dc0e376 14,404-406,408,411,414-415
+internal/mcpgateway/store.go
+  h_4a3ea86dc0e376 346-360,363-368,376-378
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a4a493afb2f4f96d096cbd0ff79d0ba93dbc425d",
+  "prompts": {},
+  "humans": {
+    "h_4a3ea86dc0e376": {
+      "author": "Marko Möller <m.moeller@plazz.ag>"
+    }
+  }
+}
